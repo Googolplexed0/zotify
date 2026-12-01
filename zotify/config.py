@@ -300,7 +300,7 @@ class Config:
     
     # File Options
     @classmethod
-    def get_output(cls, dl_obj_clsn: str) -> str:
+    def get_output(cls, dl_obj_clsn: str, total_discs: int | None = None) -> str:
         v = cls.get(OUTPUT)
         if v:
             # User must include {disc_number} in OUTPUT if they want split album discs
@@ -317,7 +317,7 @@ class Config:
         else:
             raise ValueError(f'INVALID DOWNLOAD OBJECT CLASS "{dl_obj_clsn}"')
         
-        if cls.get_split_album_discs() and dl_obj_clsn == "Album":
+        if cls.get_split_album_discs() and dl_obj_clsn == "Album" and (total_discs or 0) > 1:
             return str(PurePath(v).parent / 'Disc {disc_number}' / PurePath(v).name)
         return v
     
