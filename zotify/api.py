@@ -614,7 +614,12 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         parent: Container = parent_stack[-2]
         if not output_template:
             try:
-                output_template = Zotify.CONFIG.get_output(parent.clsn)
+                total_discs = None
+                if isinstance(parent, Album):
+                    # parent.total_discs may not be computed yet, so derive it from the tracks
+                    total_discs = parent.total_discs or max(
+                        (t.disc_number for t in parent.tracks if t and t.disc_number), default=None)
+                output_template = Zotify.CONFIG.get_output(parent.clsn, total_discs)
             except:
                 Printer.debug(f"Unexpected Track Parent: {parent.clsn}")
                 output_template = Zotify.CONFIG.get_output('Query')
@@ -1067,7 +1072,7 @@ class Album(Container, HasArtists, HasImage, IsFavoritable):
     
     # TODO expand duration_ms to all Content?
     def _update_child_based_metadata(self) -> None:
-        self.total_discs = max(t.disc_number for t in self.tracks if t and t.disc_number)
+        self.total_discs = max((t.disc_number for t in self.tracks if t and t.disc_number), default=None)
         real_durs =           [t.duration_ms for t in self.tracks if t and t.duration_ms]
         self.duration_ms = sum(real_durs) + (self.ccount() - len(real_durs)) * 3 * 60 * 1000
     
