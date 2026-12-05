@@ -9,11 +9,12 @@ from zotify.api import *
 
 
 def regularize_libre_md(content_type: type[Content], resp: dict[str, str | list[dict] | dict], uri: str) -> None:
+    libre_type: str | None = resp.get(TYPE)
     resp.update({URI: ":" + uri, TYPE: content_type.type_attr})
     if content_type is Track:
         if resp.get(ALBUM):         resp[ALBUM][ALBUM_TYPE] = str.lower(resp[ALBUM].pop(TYPE, ALBUM))
     elif content_type is Album:
-        if resp.get(TYPE):          resp[ALBUM_TYPE]        = str.lower(resp.pop(TYPE))
+        if libre_type:              resp[ALBUM_TYPE]        = str.lower(libre_type)
     elif content_type is Playlist:
         if resp.get(ATTRIBUTES):    resp.update(resp.pop(ATTRIBUTES))
     if resp.get(RESTRICTION) and resp.get(ALTERNATIVE): # handle relinking
