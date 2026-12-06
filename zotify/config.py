@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 import sys
@@ -6,6 +5,7 @@ from binascii import hexlify
 from base64 import b64encode, b64decode
 from contextlib import contextmanager
 from importlib.metadata import version
+from json import JSONDecodeError, dumps
 from google.protobuf.json_format import MessageToDict, ParseDict
 from librespot import metadata
 from librespot.audio import FeederException, CdnManager, CdnFeedHelper
@@ -20,7 +20,7 @@ from requests.exceptions import HTTPError, Timeout
 from time import sleep
 from typing import Any, Callable
 
-from zotify.utils import ensure_real_file, file_has_content, safe_typecast, now
+from zotify.utils import ensure_path_is_file, file_has_content, safe_json_load, safe_json_dump, safe_typecast, now
 from zotify.termoutput import *
 
 Streamer = CdnManager.Streamer
@@ -163,31 +163,33 @@ DEPRECIATED_CONFIGS = {
     "DOWNLOAD_REAL_TIME":       { DEFAULT: 'False',                   TYPE: bool,   ARG: ('-rt', '--download-real-time'            ,) },
     "ALBUM_ART_JPG_FILE":       { DEFAULT: 'False',                   TYPE: bool,   ARG: ('--album-art-jpg-file'                      ,) },
 }
+DYNAMIC_DEFAULT_CONFIGS = {
+    CREDENTIALS_LOCATION,
+    API_CREDENTIALS_LOCATION,
+    SONG_ARCHIVE_LOCATION
+}
 
 
 class Config:
     Values = {}
     
     @staticmethod
-    def _default() -> dict[str, str]:
-        return {k: v[DEFAULT] for k, v in CONFIG_VALUES.items()}
-    
+    def def_get(key: str) -> Any:           return CONFIG_VALUES[key][DEFAULT]
     @staticmethod
-    def _default_path() -> Path:
-        system_paths = {
+    def def_sys_path() -> Path:
+        system_based_default = {
             WINDOWS_SYSTEM  : Path.home() / 'AppData/Roaming/Zotify',
             LINUX_SYSTEM    : Path.home() / '.config/zotify',
             MACOS_SYSTEM    : Path.home() / 'Library/Application Support/Zotify'
         }
-        return system_paths.get(system(), Path.cwd() / '.zotify')
+        return Path(system_based_default.get(system(), Path.cwd() / '.zotify'))
     
     @classmethod
     def load(cls, args) -> None:
         cmd_args: dict = vars(args)
-        config_str = safe_typecast(cmd_args, CONFIG_LOCATION.lower(), str)
-        if not config_str:  config_dir_or_file = cls._default_path()
-        else:               config_dir_or_file = Path(config_str).expanduser()
-        config_path = ensure_real_file(config_dir_or_file, CONFIG_FILE)
+        config_str: str = safe_typecast(cmd_args, CONFIG_LOCATION.lower(), str)
+        config_dir_or_file = Path(config_str) if config_str else cls.def_sys_path()
+        config_path = ensure_path_is_file(config_dir_or_file.expanduser().resolve(), CONFIG_FILE)
         
         # Debug Checks (guarantee at top of config)
         cls.Values[DEBUG]     = safe_typecast(cmd_args, DEBUG.lower(),     bool)
@@ -199,12 +201,10 @@ class Config:
         
         # Load config from file
         if not file_has_content(config_path):
-            with open(config_path, 'w', encoding='utf-8') as config_file:
-                json.dump(cls._default(), config_file, indent=4)
-            Printer.hashtaged(PrintChannel.MANDATORY, f"{CONFIG_FILE} saved to {Path(config_path).resolve().parent}")
+            safe_json_dump(config_path, {k: v[DEFAULT] for k, v in CONFIG_VALUES.items()})
+            Printer.hashtaged(PrintChannel.MANDATORY, f"{CONFIG_FILE} saved to {config_path.parent}")
         else:
-            with open(config_path, encoding='utf-8') as config_file:
-                jsonvalues: dict[str, dict[str, Any]] = json.load(config_file)
+            jsonvalues: dict[str, dict[str, Any]] = safe_json_load(config_path)
             for cfg in jsonvalues:
                 if cfg in {DEBUG, TEST_MODE} and not cls.Values[cfg]: # latch ON cfg
                     cls.Values[cfg] = safe_typecast(jsonvalues, cfg, bool)
@@ -219,10 +219,9 @@ class Config:
         if cls.debug() or args.update_config:
             if cls.debug() and not config_path.name.endswith("_DEBUG.json"):
                 config_path = config_path.with_stem(config_path.stem + "_DEBUG")
-            with open(config_path, 'w', encoding='utf-8') as debug_file:
-                json.dump({k: str(v) for k, v in cls.Values.items()}, debug_file, indent=4)
+            safe_json_dump(config_path, {k: str(v) for k, v in cls.Values.items()})
             with cls.temporary_config(DEBUG, True, bool):
-                Printer.hashtaged(PrintChannel.DEBUG, f"{config_path.name} saved to {Path(config_path).resolve().parent}")
+                Printer.hashtaged(PrintChannel.DEBUG, f"{config_path.name} saved to {config_path.parent}")
         
         # Override config from commandline arguments
         for cfg in CONFIG_VALUES:
@@ -239,8 +238,11 @@ class Config:
             cls.Values[UPDATE_ARCHIVE] = True
     
     @classmethod
-    def get(cls, key: str) -> Any:
-        return cls.Values.get(key)
+    def get(cls, key: str) -> Any:          return cls.Values.get(key)
+    @classmethod
+    def debug(cls) -> bool:                 return cls.get(DEBUG)
+    @classmethod
+    def test_mode(cls) -> bool:             return cls.get(TEST_MODE)
     
     @classmethod
     @contextmanager
@@ -248,40 +250,30 @@ class Config:
         original_val = cls.get(cfg)
         cfg_type = CONFIG_VALUES[cfg][TYPE] if cfg_type in CONFIG_VALUES else cfg_type
         cls.Values[cfg] = safe_typecast({cfg: temp_value}, cfg, cfg_type)
-        try:
-            yield
-        finally:
-            cls.Values[cfg] = original_val
+        try:     yield
+        finally: cls.Values[cfg] = original_val
     
     @classmethod
-    def debug(cls) -> bool:
-        return cls.get(DEBUG)
-    
-    @classmethod
-    def test_mode(cls) -> bool:
-        return cls.get(TEST_MODE)
+    def parse_path_config(cls, k: str, rel_to_root: bool = True, mkdir: bool = False) -> PurePath:
+        path_str: str = cls.get(k)
+        if not path_str:
+            if k in DYNAMIC_DEFAULT_CONFIGS: path_str = str(cls.def_sys_path())
+            else:                            path_str = cls.def_get(k)
+        path = Path(path_str)
+        if rel_to_root and path_str.startswith('.'):
+            path = Path(cls.get_root_path()) / path.relative_to(".")
+        path = path.expanduser().resolve()
+        if mkdir: path.mkdir(parents=True, exist_ok=True)
+        return PurePath(path)
     
     # Main Options
     @classmethod
     def get_root_path(cls) -> PurePath:
-        if cls.get(ROOT_PATH) == '':
-            root_path = PurePath(Path.home() / 'Music/Zotify Music/')
-        else:
-            root_path = PurePath(Path(cls.get(ROOT_PATH)).expanduser())
-        Path(root_path).mkdir(parents=True, exist_ok=True)
-        return root_path
+        return cls.parse_path_config(ROOT_PATH, rel_to_root=False, mkdir=True)
     
     @classmethod
     def get_root_podcast_path(cls) -> PurePath:
-        if cls.get(ROOT_PODCAST_PATH) == '':
-            root_podcast_path = PurePath(Path.home() / 'Music/Zotify Podcasts/')
-        else:
-            root_podcast_path:str = cls.get(ROOT_PODCAST_PATH)
-            if root_podcast_path[0] == ".":
-                root_podcast_path = cls.get_root_path() / PurePath(root_podcast_path).relative_to(".")
-            root_podcast_path = PurePath(Path(root_podcast_path).expanduser())
-        Path(root_podcast_path).mkdir(parents=True, exist_ok=True)
-        return root_podcast_path
+        return cls.parse_path_config(ROOT_PODCAST_PATH)
     
     @classmethod
     def get_save_credentials(cls) -> bool:
@@ -289,14 +281,8 @@ class Config:
     
     @classmethod
     def get_credentials_location(cls) -> PurePath:
-        cred_str: str = cls.get(CREDENTIALS_LOCATION)
-        if not cred_str:
-            cred_dir_or_file = cls._default_path()
-        elif cred_str[0] == ".":
-            cred_dir_or_file = Path(cls.get_root_path()) / Path(cred_str).expanduser().relative_to(".")
-        else:
-            cred_dir_or_file = Path(cred_str).expanduser()
-        return ensure_real_file(cred_dir_or_file, CREDS_FILE)
+        cred_dir_or_file = cls.parse_path_config(CREDENTIALS_LOCATION)
+        return ensure_path_is_file(cred_dir_or_file, CREDS_FILE)
     
     # File Options
     @classmethod
@@ -417,14 +403,8 @@ class Config:
     # Archive Options
     @classmethod
     def get_song_archive_location(cls) -> PurePath:
-        archive_str: str = cls.get(SONG_ARCHIVE_LOCATION)
-        if not archive_str:
-            archive_dir_or_file = cls._default_path()
-        elif archive_str[0] == ".":
-            archive_dir_or_file = Path(cls.get_root_path()) / Path(archive_str).expanduser().relative_to(".")
-        else:
-            archive_dir_or_file = Path(archive_str).expanduser()
-        return ensure_real_file(archive_dir_or_file, GLOBAL_SONG_ARCHIVE)
+        archive_dir_or_file = cls.parse_path_config(SONG_ARCHIVE_LOCATION)
+        return ensure_path_is_file(archive_dir_or_file, GLOBAL_SONG_ARCHIVE)
     
     @classmethod
     def get_no_song_archive(cls) -> bool:
@@ -457,15 +437,8 @@ class Config:
     
     @classmethod
     def get_m3u8_location(cls) -> PurePath | None:
-        if cls.get(M3U8_LOCATION) == '':
-            # Use OUTPUT path as default location
-            return None
-        else:
-            m3u8_path = cls.get(M3U8_LOCATION)
-            if m3u8_path[0] == ".":
-                m3u8_path = cls.get_root_path() / PurePath(m3u8_path).relative_to(".")
-            m3u8_path = PurePath(Path(m3u8_path).expanduser())
-        return m3u8_path
+        if cls.get(M3U8_LOCATION) == '':    return None # Use OUTPUT path as default location
+        else:                               return cls.parse_path_config(M3U8_LOCATION)
     
     @classmethod
     def get_m3u8_filename(cls) -> str:
@@ -490,15 +463,8 @@ class Config:
     
     @classmethod
     def get_lyrics_location(cls) -> PurePath | None:
-        if cls.get(LYRICS_LOCATION) == '':
-            # Use OUTPUT path as default location
-            return None
-        else:
-            lyrics_path = cls.get(LYRICS_LOCATION)
-            if lyrics_path[0] == ".":
-                lyrics_path = cls.get_root_path() / PurePath(lyrics_path).relative_to(".")
-            lyrics_path = PurePath(Path(lyrics_path).expanduser())
-        return lyrics_path
+        if cls.get(LYRICS_LOCATION) == '':  return None # Use OUTPUT path as default location
+        else:                               return cls.parse_path_config(LYRICS_LOCATION)
     
     @classmethod
     def get_lyrics_filename(cls) -> str:
@@ -556,14 +522,7 @@ class Config:
     
     @classmethod
     def get_zmd_import_location(cls) -> PurePath:
-        if cls.get(IMPORT_ZMD_LOCATION) == '':
-            zmd_path = cls.get_root_path() / ".zmd"
-        else:
-            zmd_path = cls.get(IMPORT_ZMD_LOCATION)
-            if zmd_path[0] == ".":
-                zmd_path = cls.get_root_path() / PurePath(zmd_path).relative_to(".")
-            zmd_path = PurePath(Path(zmd_path).expanduser())
-        return zmd_path
+        return cls.parse_path_config(IMPORT_ZMD_LOCATION)
     
     @classmethod
     def get_export_zmd(cls) -> bool:
@@ -571,15 +530,7 @@ class Config:
     
     @classmethod
     def get_zmd_export_location(cls) -> PurePath:
-        if cls.get(EXPORT_ZMD_LOCATION) == '':
-            zmd_path = cls.get_root_path() / ".zmd"
-        else:
-            zmd_path = cls.get(EXPORT_ZMD_LOCATION)
-            if zmd_path[0] == ".":
-                zmd_path = cls.get_root_path() / PurePath(zmd_path).relative_to(".")
-            zmd_path = PurePath(Path(zmd_path).expanduser())
-        if zmd_path.stem == ".zmd": Path(zmd_path).touch()
-        return zmd_path
+        return cls.parse_path_config(EXPORT_ZMD_LOCATION)
     
     # API Options
     @classmethod
@@ -588,14 +539,8 @@ class Config:
     
     @classmethod
     def get_api_credentials_location(cls) -> PurePath:
-        cred_str: str = cls.get(API_CREDENTIALS_LOCATION)
-        if not cred_str:
-            cred_dir_or_file = cls._default_path()
-        elif cred_str[0] == ".":
-            cred_dir_or_file = Path(cls.get_root_path()) / Path(cred_str).expanduser().relative_to(".")
-        else:
-            cred_dir_or_file = Path(cred_str).expanduser()
-        return ensure_real_file(cred_dir_or_file, API_CREDS_FILE)
+        cred_dir_or_file = cls.parse_path_config(API_CREDENTIALS_LOCATION)
+        return ensure_path_is_file(cred_dir_or_file, API_CREDS_FILE)
     
     @classmethod
     def permit_client_api(cls) -> bool:
@@ -728,8 +673,7 @@ class LoginHandler:
             return
         elif not file_has_content(cred_path):
             raise RuntimeError("Credentials file missing or empty")
-        with open(cred_path, 'r',) as f:
-            creds: dict = json.load(f)
+        creds = safe_json_load(cred_path)
         if not creds or not isinstance(creds, dict) or not creds.get("type"):
             raise RuntimeError("Invalid credentials file")
         elif creds["type"] not in cls.CRED_TYPES:
@@ -761,7 +705,7 @@ class LoginHandler:
     @classmethod
     def login5_cred_login(cls, login5_creds: dict | None) -> None:
         if not login5_creds: return
-        b64creds = b64encode(json.dumps(login5_creds, ensure_ascii=True).encode("ascii"))
+        b64creds = b64encode(dumps(login5_creds, ensure_ascii=True).encode("ascii"))
         cls.SESSION = cls.SESSION_BUILDER.stored(b64creds).create()
     
     @classmethod
@@ -823,8 +767,7 @@ class LoginHandler:
         if not Zotify.CONFIG.get_save_credentials():
             return
         if cls.SESSION:
-            with open(Zotify.CONFIG.get_credentials_location(), "w") as f:
-                json.dump(cls.SESSION.credentials(), f)
+            safe_json_dump(Zotify.CONFIG.get_credentials_location(), cls.SESSION.credentials())
         if cls.OAUTH:
             cls.OAUTH.save_creds(Zotify.CONFIG.get_api_credentials_location())
     
@@ -1065,7 +1008,7 @@ class Zotify:
                 http.raise_for_status()
                 if http.status_code != 202: break
                 resp = {ERROR: {MESSAGE: fallback_message}}
-            except json.decoder.JSONDecodeError:
+            except JSONDecodeError:
                 resp = {ERROR: {MESSAGE: "ERROR: MALFORMED JSON"}}
             except HTTPError:
                 if expectFail:              pass

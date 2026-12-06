@@ -304,23 +304,17 @@ class DLContent(Content):
             sleep(waittime)
     
     # placeholder func, overwrite in each child class
-    def fill_output_template(self, parent_stack: ParentStack, output_template: str = ""):
+    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> str:
         pass
     
     def output_path(self, parent_stack: ParentStack, output_template: str = "") -> PurePath:
-        try: # metadata path using child class custom metadata
-            return self.fill_output_template(parent_stack, output_template)
+        try: template = self.fill_output_template(parent_stack, output_template)
         except Exception as e:
             Printer.hashtaged(PrintChannel.WARNING, f'FAILED TO FILL {self.clsn} OUTPUT TEMPLATE\n' +
-                                                    f'ERROR: {str(e)}\n' + 
+                                                    f'ERROR: {str(e)}\n' +
                                                     f'FALLING BACK TO DEFAULT OUTPUT PATH')
-            return self._path_root / f"{self.id}.{self._ext}"
-    
-    @staticmethod
-    def create_download_directory(dir_path: PurePath) -> None:
-        Path(dir_path).mkdir(parents=True, exist_ok=True)
-        if Zotify.CONFIG.get_no_dir_archives(): return
-        Path(dir_path).joinpath(LOCAL_SONG_ARCHIVE).touch()
+            template = self.id
+        return self._path_root / f"{template}.{self._ext}"
     
     def check_skippable(self, parent_stack: ParentStack) -> bool:
         from zotify.metadata import SongArchive
@@ -384,11 +378,10 @@ class DLContent(Content):
         disable = Zotify.CONFIG.get_standard_interface() or not Zotify.CONFIG.get_show_download_pbar()
         pbar = Printer.pbar(desc=str(self), total=stream.size, unit='B', unit_scale=True,
                             unit_divisor=1024, disable=disable, pbar_stack=parent_stack.PBARS)
-        Path(temppath.parent).mkdir(parents=True, exist_ok=True)
         time_elapsed_dl = None
         
         def read_stream_to_end() -> str:
-            with open(temppath, 'wb') as file:
+            with pathlike_open_safe(temppath, 'wb') as file:
                 no_responses = 0
                 time_start = time()
                 while no_responses < 5:
@@ -436,6 +429,7 @@ class DLContent(Content):
             FFclass = ffmpy.FFmpeg
             ff_config["global_options"].append('-y')
             ff_config["outputs"] = {out_path: out_cmd}
+            Path(out_path.parent).mkdir(parents=True, exist_ok=True)
         
         stdout, stderr = FFclass(**ff_config).run(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         loggable_output = ("STDOUT:\n" + (stdout.decode().replace('\r\n', '\n') if stdout else ""),
@@ -578,9 +572,9 @@ class HasImage():
         file_suffix = ".jpg" # assumed encoding
         for k, v in self._MAGIC_NUMBERS.items():
             if self._image.startswith(k): file_suffix = self._MAGIC_NUMBERS[k]; break
-        path = ensure_real_file(no_suffix_path.with_suffix(file_suffix), "")
+        path = ensure_path_is_file(no_suffix_path.with_suffix(file_suffix), "")
         if file_has_content(path): return
-        with open(path, 'wb') as f: f.write(self._image)
+        with pathlike_open_safe(path, 'wb') as f: f.write(self._image)
 class IsAddable():      # set by Playlist API
     def __init__(self):
         self.added_at       : dict[Playlist, str]   = {}
@@ -610,7 +604,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         self.track_number   : int                   = None
         self.upc            : str                   = None # Universal Product Code (Type-A)
     
-    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> PurePath:
+    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> str:
         parent: Container = parent_stack[-2]
         if not output_template:
             try:
@@ -657,7 +651,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         for replstr, md_val in repl_dict.items():
             output_template = output_template.replace(replstr, self.fix_filename(md_val))
         
-        return Zotify.CONFIG.get_root_path() / f"{output_template}.{self._ext}"
+        return output_template
     
     def check_skippable(self, parent_stack: ParentStack) -> bool:      
         if super().check_skippable(parent_stack): return True
@@ -703,21 +697,23 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             Printer.hashtaged(PrintChannel.SKIPPING, f'LYRICS FOR "{self}" ({e.args[0]})')
             return
         
+        lrc_header = [
+            f"[ti: {self.name}]\n",
+            f"[ar: {self.artist_names(FORCE_STR=True)}]\n",
+            f"[al: {self.album.name}]\n",
+            f"[length: {self.duration_ms // 60000}:{(self.duration_ms % 60000) // 1000}]\n",
+            f"[by: Zotify v{Zotify.VERSION}]\n",
+            "\n"
+        ]
+        
         if Zotify.CONFIG.get_lyrics_to_file():
             lyricdir = Zotify.CONFIG.get_lyrics_location()
             if not lyricdir:
                 lyricdir = self.output_path(parent_stack).parent
             lrc_filename = self.output_path(parent_stack, Zotify.CONFIG.get_lyrics_filename()).stem
-            lcr_path = ensure_real_file(lyricdir, f"{lrc_filename}.lrc")
-            # if file_has_content(lcr_path): return
-            with open(lcr_path, 'w', encoding='utf-8') as file:
+            lcr_path = ensure_path_is_file(lyricdir, f"{lrc_filename}.lrc")
+            with pathlike_open_safe(lcr_path, 'w') as file:
                 if Zotify.CONFIG.get_lyrics_header():
-                    lrc_header = [f"[ti: {self.name}]\n",
-                                  f"[ar: {self.artist_names(FORCE_STR=True)}]\n",
-                                  f"[al: {self.album.name}]\n",
-                                  f"[length: {self.duration_ms // 60000}:{(self.duration_ms % 60000) // 1000}]\n",
-                                  f"[by: Zotify v{Zotify.VERSION}]\n",
-                                  "\n"]
                     file.writelines(lrc_header)
                 file.writelines(self.lyrics)
     
@@ -767,7 +763,6 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             self.fetch_lyrics(parent_stack)
         
         with self.set_dl_status("Converting File"):
-            self.create_download_directory(path.parent)
             time_elapsed_ffmpeg = self.convert_audio_format(temppath, path) # temppath -> path here
             if time_elapsed_ffmpeg is None:
                 path = pathlike_move_safe(temppath, path.with_suffix(".ogg"))
@@ -813,8 +808,8 @@ class Episode(DLContent, HasImage, IsAddable):
         self.restricted_reason      : str       = None
         self.show                   : Show      = None
     
-    def fill_output_template(self, parent_stack: list[Container], output_template: str = "") -> PurePath:
-        return self._path_root / self.fix_filename(self.show.name) / (self.fix_filename(str(self)) + f".{self._ext}")
+    def fill_output_template(self, parent_stack: list[Container], output_template: str = "") -> str:
+        return f"{self.fix_filename(self.show.name)}/{self.fix_filename(str(self))}"
     
     def fetch_partner_url(self) -> str | None:
         resp = Zotify.invoke_url(PARTNER_URL + self.id + '"}&extensions=' + PERSISTED_QUERY, force_login5=True)
@@ -839,7 +834,6 @@ class Episode(DLContent, HasImage, IsAddable):
         file_size = int(http.headers.get('Content-Length', 0))
         desc = "" if file_size else "(Unknown total file size)"
         
-        path = Path(path).expanduser().resolve()
         with Printer.pbar_stream(http.raw, desc=desc, total=file_size) as f_stream:
             self.set_dl_status("Downloading Stream")
             pathlike_move_safe(f_stream, path)
@@ -897,7 +891,6 @@ class Episode(DLContent, HasImage, IsAddable):
             path = path.with_suffix(ext)
         
         with self.set_dl_status("Converting File"):
-            self.create_download_directory(path.parent)
             time_elapsed_ffmpeg = self.convert_audio_format(temppath, path)
             if time_elapsed_ffmpeg is None:
                 path = pathlike_move_safe(temppath, path.with_suffix(ext))

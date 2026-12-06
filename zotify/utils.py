@@ -1,22 +1,21 @@
 import re
 from datetime import datetime, timezone
 from fractions import Fraction
+from io import BytesIO
+from json import dump, load
 from os.path import commonpath, relpath
 from pathlib import Path, PurePath
-from shutil import move, copyfile, copyfileobj
 
 from zotify.termoutput import *
 
 
 # Path Utils
-def ensure_real_file(dir_or_file: PurePath, def_filename: str) -> PurePath:
+def ensure_path_is_file(dir_or_file: PurePath, def_filename: str) -> PurePath:
     dir_or_file = Path(dir_or_file)
     if   dir_or_file.is_file(): file = dir_or_file
     elif dir_or_file.is_dir():  file = dir_or_file / def_filename
     elif dir_or_file.suffix:    file = dir_or_file
     else:                       file = dir_or_file / def_filename
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.touch()
     return PurePath(file)
 
 
@@ -28,14 +27,19 @@ def file_has_content(path: str | PurePath) -> None | bool:
     else:                           return True
 
 
+def pathlike_open_safe(path: PurePath, mode: str, **kwargs):
+    if not "r" in mode: Path(path.parent).mkdir(parents=True, exist_ok=True)
+    if not "b" in mode: kwargs["encoding"] = kwargs.get("encoding", 'utf-8')
+    return open(path, mode, **kwargs)
 def pathlike_move_safe(src: PurePath | bytes, dst: PurePath, copy: bool = False) -> PurePath:
-    Path(dst.parent).mkdir(parents=True, exist_ok=True)
-    if isinstance(src, bytes):
-        with Path(dst).open("wb") as file:
-                copyfileobj(src, file)
-    elif copy:  copyfile(src, dst)
-    else:       move(src, dst)
-    return dst
+    read = pathlike_open_safe(src, "rb").read if isinstance(src, PurePath) else BytesIO(src).read
+    write = pathlike_open_safe(dst, "wb").write
+    while buffer := read(1024*1024): write(buffer)
+    if not copy: Path(src).unlink(missing_ok=True)
+def safe_json_load(path: PurePath) -> dict: 
+    with pathlike_open_safe(path, 'r') as f: return load(f)
+def safe_json_dump(path: PurePath, data: dict, **kwargs) -> None:
+    with pathlike_open_safe(path, 'w') as f: dump(data, f, indent=4, **kwargs)
 
 
 def try_rel_path(path: PurePath | None, start: PurePath) -> PurePath | None:

@@ -248,8 +248,7 @@ To log out, just remove the configuration file and credentials file. Uninstallin
 
 ## Path Option Parser
 
-All pathing-related options (`CREDENTIALS_LOCATION`, `ROOT_PODCAST_PATH`, `TEMP_DOWNLOAD_DIR`, `SONG_ARCHIVE_LOCATION`, `M3U8_LOCATION`, `LYRICS_LOCATION`, `API_CREDENTIALS_LOCATION`) accept absolute paths.
-They will substitute an initial `"."` with `ROOT_PATH` and properly expand both `"~"` & `"~user"` constructs.
+All pathing configs accept absolute paths and properly expand both `"~"` & `"~user"` constructs. All pathing configs **besides `CONFIG_LOCATION` and `ROOT_PATH`** can be resolved relative to `ROOT_PATH` by adding a leading `"./"`, which will be replaced with the value of `ROOT_PATH`. **Unless prefixed with `"./"`, non-absolute paths will be resolved relative to the directory from which Zotify was run.**
 
 The options `CREDENTIALS_LOCATION` and `SONG_ARCHIVE_LOCATION` use the following default locations depending on operating system:
 

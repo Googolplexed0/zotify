@@ -1,4 +1,3 @@
-import json
 from base64 import b64encode, b64decode
 from music_tag import AudioFile, load_file
 from music_tag.file import TAG_MAP_ENTRY, MetadataItem
@@ -213,7 +212,7 @@ class MetadataIO:
         
         playlist_items              : dict              = resp.get(ITEMS)
         if playlist_items and isinstance(obj, Playlist):
-            self.length             : int               = resp.get(TOTAL)
+            self.length             : int               = playlist_items.get(TOTAL)
             items                   : list[dict]        = playlist_items.get(ITEMS)
             if items:
                 tracks_eps_empty = obj.unwrap(items)
@@ -297,7 +296,7 @@ class MetadataIO:
     
     @classmethod
     def _set_zmd_version(cls, zmd: dict) -> dict[str, int | str | list | dict]:
-        # fallbacl to ZMD_V1 if unsure
+        # fallback to ZMD_V1 if unsure
         cls.PARSING = getattr(cls, f"ZMD_V{zmd.get(ZMD_VERSION, 1)}", cls.ZMD_V1)
         return cls.PARSING
     
@@ -373,8 +372,7 @@ class MetadataIO:
         zmds = []
         for zmdf in zmd_files:
             if not file_has_content(zmdf): continue
-            with open(zmdf) as f:
-                zmds.append(json.load(f))
+            zmds.append(safe_json_load(zmdf))
         if not zmds: return
         
         with Loader(f"Importing ZMD file(s)"):
@@ -383,13 +381,13 @@ class MetadataIO:
     @classmethod
     def to_zmd(cls, timestamp: str, cont: set[Content]):
         zmd_dir_or_file = Zotify.CONFIG.get_zmd_export_location()
-        zmd_path = ensure_real_file(Path(zmd_dir_or_file), timestamp + ".zmd")
+        if zmd_dir_or_file.stem == ".zmd": pathlike_open_safe(zmd_dir_or_file, "x") # default to file if ambiguous
+        zmd_path = ensure_path_is_file(Path(zmd_dir_or_file), timestamp + ".zmd")
         
         cls.PARSING = cls.LATEST_ZMD
         zmd = {**cls.PARSING}
         if file_has_content(zmd_path):
-            with open(zmd_path) as f:
-                zmd.update(json.load(f))
+            zmd.update(safe_json_load(zmd_path))
             cls._set_zmd_version(zmd)
         
         if cls.EXPORT_QUERY:
@@ -397,10 +395,8 @@ class MetadataIO:
             zmd[ZMD_ENTRIES].update({cls._to_link(q): {"requested_objs": cls._deref(q.requested_objs)} for q in qs})
         entries = {cls._to_link(c): cls._deref(c.__dict__) for c in cont if not isinstance(c, Query)}
         zmd[ZMD_ENTRIES].update(entries)
+        safe_json_dump(zmd_path, zmd)
         cls.PARSING = None
-        
-        with open(zmd_path, "w") as f:
-            json.dump(zmd, f, indent=4)
 
 
 class Tagger:
@@ -566,10 +562,9 @@ class SongArchive:
     
     def __init__(self, dir_path: PurePath | None = None):
         self._global = dir_path is None
-        self.path = Zotify.CONFIG.get_song_archive_location() if dir_path is None else dir_path / LOCAL_SONG_ARCHIVE
-        self.mode = 'a' if file_has_content(self.path) else 'w' # should always exist from Content.create_download_directory()
+        self.path: PurePath = Zotify.CONFIG.get_song_archive_location() if self._global else dir_path / LOCAL_SONG_ARCHIVE
         self.disabled = Zotify.CONFIG.get_no_song_archive() if self._global else Zotify.CONFIG.get_no_dir_archives()
-        if file_has_content(self.path) is None: self.disabled = True
+        self.mode = 'a' if file_has_content(self.path) else 'w'
     
     def _obj_to_entry(self, obj: DLContent, item_path: PurePath, timestamp: str = None) -> dict[str, str | PurePath]:
         entry = self.ARCHIVE_FORMAT.copy()
@@ -586,7 +581,7 @@ class SongArchive:
         return entry
     
     def _add_entries(self, mode: str, entries: list[dict[str, str | PurePath]]) -> None:
-        with open(self.path, mode, encoding='utf-8') as file:
+        with pathlike_open_safe(self.path, mode) as file:
             file.writelines("\t".join(str(v) for v in entry.values()) + "\n" for entry in entries)
     
     def add_obj(self, obj: DLContent, item_path: PurePath) -> None:
@@ -594,6 +589,7 @@ class SongArchive:
         self._add_entries(self.mode, [self._obj_to_entry(obj, item_path)])
     
     def update(self, query: Query, item_prefix: str) -> None:
+        if self.disabled or not file_has_content(self.path): return
         entries = [self._parse_entry_str(entry_str) for entry_str in self._read_entry_strs()]
         for entry in entries:
             obj = query.get_if_exists(f"{item_prefix}:{entry[self.ITEM_ID]}")
@@ -633,7 +629,7 @@ class SongArchive:
         """ Return list of tab-delimted entries in archive file, upgrading legacy archives if necessary """
         if self.disabled or not file_has_content(self.path):
             return []
-        with open(self.path, 'r', encoding='utf-8') as f:
+        with pathlike_open_safe(self.path, 'r') as f:
             entries = f.readlines()
         if self._global and SongArchive.UPDATE_GLOBAL:
             SongArchive.UPDATE_GLOBAL = False
@@ -669,12 +665,11 @@ class M3U8:
     def __init__(self, cont_paths: list[PurePath | None], cont_type: type[Content], parent_cont: Container | Query):
         self.cont_type = cont_type
         self.name = self.cont_type.uppers if isinstance(parent_cont, Query) else f'"{parent_cont.name}"'
-        
-        dir = Zotify.CONFIG.get_m3u8_location()
-        if not dir: dir = self.dynamic_dir(cont_paths)
-        self.path = ensure_real_file(dir, f"{self.fill_output_template(parent_cont)}.m3u8") if dir else None
+        dir = Zotify.CONFIG.get_m3u8_location() if Zotify.CONFIG.get_m3u8_location() else self.dynamic_dir(cont_paths)
+        self.path: PurePath = ensure_path_is_file(dir, f"{self.fill_output_template(parent_cont)}.m3u8") if dir else None
+        self.disabled = not (Zotify.CONFIG.get_export_m3u8() and self.path)
     
-    def fill_output_template(self, parent_cont: Container | Query):
+    def fill_output_template(self, parent_cont: Container | Query) -> str:
         output_template = Zotify.CONFIG.get_m3u8_filename()
         if not output_template or isinstance(parent_cont, Query):
             return Content.fix_filename(f"{parent_cont.id}_{self.cont_type.lowers}")
@@ -706,7 +701,7 @@ class M3U8:
     def fetch_songs(m3u8_path: PurePath) -> list[str]:
         if not file_has_content(m3u8_path):
             return []
-        with open(m3u8_path, 'r', encoding='utf-8') as file:
+        with pathlike_open_safe(m3u8_path, 'r') as file:
             linesraw = file.readlines()[2:]
             # songsgrouped = [] # group by song and path
             # for i in range(len(linesraw)//3):
@@ -733,7 +728,7 @@ class M3U8:
                 return i
     
     def write(self, dlcs: list[DLContent | None], cont_paths: list[PurePath | None]):
-        if self.path is None:
+        if self.disabled:
             Printer.hashtaged(PrintChannel.WARNING, f'SKIPPING M3U8 CREATION FOR {self.name}\n' +
                                                      'NO CONTENT WITH VALID FILEPATHS FOUND')
             return
@@ -743,7 +738,7 @@ class M3U8:
         missing_name = f"{self.cont_type.clsn}"
         if isinstance(self.cont_type, Container): missing_name += f" {self.cont_type.anycont}"
         
-        with open(self.path, 'w', encoding='utf-8') as file:
+        with pathlike_open_safe(self.path, 'w') as file:
             file.write("#EXTM3U\n\n")
             for i, dlc, path in zip(range(len(dlcs)), dlcs, cont_paths):
                 file.write(f"#EXTINF:{dlc.duration_ms // 1000}, {dlc}\n" if dlc else f"# Missing {missing_name} {i+1}\n")
@@ -753,7 +748,7 @@ class M3U8:
                                                   f'SAVED TO: {self.cont_type.rel_path(self.path)}')
     
     def append(self, append_strs: list[str]):
-        if self.path is None or not file_has_content(self.path) or not append_strs:
+        if self.disabled or not file_has_content(self.path) or not append_strs:
             return
-        with open(self.path, 'a', encoding='utf-8') as file:
+        with pathlike_open_safe(self.path, 'a') as file:
             file.writelines(append_strs)
