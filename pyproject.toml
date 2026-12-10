@@ -39,7 +39,3 @@ zotify = "zotify.__main__:main"
 
 [tool.uv.config-settings]
 editable_mode = "compat"
-
-[tool.uv.sources.librespot]
-path = "../librespot-python"
-editable = true
