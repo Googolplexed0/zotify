@@ -16,7 +16,7 @@ def gid(index):
 
 
 def track_uri(index):
-    return 'track:' + Zotify.id_from_gid(gid(index))
+    return 'track:' + Zotify.gid_to_id(gid(index))
 
 
 def album_response(album_id, track_ids):
@@ -48,13 +48,13 @@ def test_totals_only_does_not_fetch_off_playlist_album_tracks(monkeypatch):
     query, album, track = playlist_query()
     requests = []
 
-    def fetch(uris, cls, **kwargs):
-        requests.append((list(uris), cls))
-        if cls is api.Album:
+    def fetch(cls, uris, ContClass, **kwargs):
+        requests.append((list(uris), ContClass))
+        if ContClass is api.Album:
             return [album_response('fixture', range(1, 6))]
         return []
 
-    monkeypatch.setattr(query, 'fetch_uris_metadata', fetch)
+    monkeypatch.setattr(api.Query, 'fetch_uris_metadata', classmethod(fetch))
     query.conditional_metadata()
 
     assert requests == [([album.uri], api.Album)]
@@ -84,18 +84,20 @@ def test_parent_album_mode_still_expands_playable_nonlocal_tracks(monkeypatch, t
     album.tracks.extend([local, unavailable])
     requests = []
 
-    def fetch(uris, cls, **kwargs):
+    def fetch(cls, uris, ContClass, **kwargs):
         uris = list(uris)
-        requests.append((uris, cls))
-        if cls is api.Album:
+        requests.append((uris, ContClass))
+        if ContClass is api.Album:
             return [album_response('fixture', range(1, 6))]
         return [{'uri': 'spotify:' + uri, 'type': 'track', 'name': 'Full Song',
                  'is_playable': True} for uri in uris]
 
-    monkeypatch.setattr(query, 'fetch_uris_metadata', fetch)
+    monkeypatch.setattr(api.Query, 'fetch_uris_metadata', classmethod(fetch))
     query.conditional_metadata()
-    assert requests == [([album.uri], api.Album),
-                        ([track_uri(i) for i in range(1, 6)], api.Track)]
+    assert len(requests) == 2
+    assert requests[0] == ([album.uri], api.Album)
+    assert requests[1][1] is api.Track
+    assert set(requests[1][0]) == {track_uri(i) for i in range(2, 6)}
     assert track in album.tracks
 
 
@@ -108,7 +110,7 @@ def test_totals_only_skips_albums_of_local_and_unavailable_tracks(monkeypatch):
         track.is_playable = False if not track.is_local else True
         track.album = api.Album('album:' + uri.split(':')[0])
     fetch = Mock()
-    monkeypatch.setattr(query, 'fetch_uris_metadata', fetch)
+    monkeypatch.setattr(api.Query, 'fetch_uris_metadata', classmethod(fetch))
     query.conditional_metadata()
     fetch.assert_not_called()
 
@@ -117,7 +119,7 @@ def test_disabled_album_enrichment_makes_no_requests(monkeypatch):
     query, _, _ = playlist_query()
     Config.Values[MD_DISC_TRACK_TOTALS] = False
     fetch = Mock()
-    monkeypatch.setattr(query, 'fetch_uris_metadata', fetch)
+    monkeypatch.setattr(api.Query, 'fetch_uris_metadata', classmethod(fetch))
     query.conditional_metadata()
     fetch.assert_not_called()
 
@@ -126,26 +128,24 @@ def test_totals_request_count_scales_with_albums_not_album_tracks(monkeypatch):
     query, _, _ = playlist_query()
     album_payloads = {'album:fixture': album_response('fixture', range(1, 21))}
     for index in range(1, 12):
-        album_id = Zotify.id_from_gid(gid(1000 + index))
+        album_id = Zotify.gid_to_id(gid(1000 + index))
         album = api.Album('album:' + album_id)
         track = api.Track(track_uri(index * 20 + 1))
         track.album, track.is_playable = album, True
         album_payloads[album.uri] = album_response(album_id, range(index * 20 + 1, index * 20 + 21))
     calls = []
 
-    def fetch(cls, uri):
-        calls.append((cls, uri))
-        assert cls is api.Album, 'Totals-only must not fetch full album tracks'
-        return album_payloads[uri]
+    def fetch(cls, uris, ContClass, **kwargs):
+        uris = list(uris)
+        calls.append((ContClass, uris))
+        assert ContClass is api.Album, 'Totals-only must not fetch full album tracks'
+        return [album_payloads[uri] for uri in uris]
 
-    monkeypatch.setattr(api, 'Loader', lambda *a, **kw: nullcontext())
-    monkeypatch.setattr(Config, 'permit_legacy_api', classmethod(lambda cls: False))
-    monkeypatch.setattr(Config, 'permit_client_api', classmethod(lambda cls: False))
-    monkeypatch.setattr(Zotify, 'ALLOW_LIBRE_BULK', False)
-    monkeypatch.setattr(Zotify, 'invoke_libre_md', fetch)
+    monkeypatch.setattr(api.Query, 'fetch_uris_metadata', classmethod(fetch))
     query.conditional_metadata()
-    assert len(calls) == len(album_payloads) == 12
-    assert {uri for _, uri in calls} == set(album_payloads)
+    assert len(calls) == 1
+    assert len(calls[0][1]) == len(album_payloads) == 12
+    assert set(calls[0][1]) == set(album_payloads)
     for uri in album_payloads:
         album = api.Content.get_if_exists(uri)
         assert isinstance(album, api.Album)

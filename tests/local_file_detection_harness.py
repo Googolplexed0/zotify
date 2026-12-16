@@ -105,8 +105,9 @@ class LocalFileDetectionTests(unittest.TestCase):
             api.ADDED_AT: None,
             api.ADDED_BY: None,
         }]
-        with patch.object(api.Zotify, "invoke_url_nextable", return_value=playlist_items):
-            payloads = playlist.fetch_items()
+        with patch.object(api.Zotify.CONFIG, "permit_client_api", return_value=True):
+            with patch.object(api.Zotify, "invoke_url_nextable", return_value=playlist_items):
+                payloads = playlist.fetch_items()
         parsed_track = playlist.parse_relatives(payloads, api.Track)[0]
 
         self.assertIs(parsed_track, track)
@@ -118,7 +119,7 @@ class LocalFileDetectionTests(unittest.TestCase):
         output_path.assert_not_called()
 
         metadata_request = Mock(return_value=[])
-        with patch.object(query, "fetch_uris_metadata", side_effect=metadata_request):
+        with patch.object(api.Query, "fetch_uris_metadata", classmethod(metadata_request)):
             with patch.object(api.Zotify.CONFIG, "get_save_genres", return_value=True):
                 query.conditional_metadata()
         metadata_request.assert_not_called()
@@ -140,15 +141,18 @@ class LocalFileDetectionTests(unittest.TestCase):
         playlist._main_items.extend([local_track, unavailable_track, available_track])
 
         metadata_request = Mock(return_value=[])
-        with patch.object(query, "fetch_uris_metadata", side_effect=metadata_request):
+        with patch.object(api.Query, "fetch_uris_metadata", classmethod(metadata_request)):
             query.parse_uris_metadata(
                 [{"uri": "spotify:playlist:local-recursion-test", "type": "playlist", "name": playlist.name}],
                 api.Playlist,
             )
 
-        metadata_request.assert_called_once_with(
-            [available_track.uri], api.Track, hide_loader=True
-        )
+        metadata_request.assert_called_once()
+        args, kwargs = metadata_request.call_args
+        self.assertIs(args[0], api.Query)
+        self.assertEqual(set(args[1]), {available_track.uri})
+        self.assertIs(args[2], api.Track)
+        self.assertTrue(kwargs["hide_loader"])
 
     def test_conditional_metadata_skips_unavailable_track_artists(self):
         query = api.Query("unavailable-conditional-metadata-test")
@@ -159,7 +163,7 @@ class LocalFileDetectionTests(unittest.TestCase):
         track.artists = [artist]
 
         metadata_request = Mock(return_value=[])
-        with patch.object(query, "fetch_uris_metadata", side_effect=metadata_request):
+        with patch.object(api.Query, "fetch_uris_metadata", classmethod(metadata_request)):
             with patch.object(api.Zotify.CONFIG, "get_save_genres", return_value=True):
                 query.conditional_metadata()
 

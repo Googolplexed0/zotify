@@ -1,6 +1,6 @@
 # Zotify — macOS / Music.app / iPod edition
 
-Personal macOS fork: [The-Rinzler/zotify](https://github.com/The-Rinzler/zotify), based on **Googolplexed0 Zotify v0.21.0** with a compatibility overlay for the [Zotify-MacOS-Music-Manager](https://github.com/The-Rinzler/Zotify-MacOS-Music-Manager). The Python package version remains `0.21.0`; use the Git commit to identify this fork.
+Personal macOS fork: [The-Rinzler/zotify](https://github.com/The-Rinzler/zotify), based on **Googolplexed0 Zotify v0.22.2** with a compatibility overlay for the [Zotify-MacOS-Music-Manager](https://github.com/The-Rinzler/Zotify-MacOS-Music-Manager). The Python package version follows upstream; use the Git commit to identify this fork.
 
 **macOS is the target.** This is not an Apple or Spotify product. Use it only for content you are authorized to access and download. Account access, API availability, and service terms can change; uninterrupted service is not guaranteed.
 
@@ -97,4 +97,4 @@ Pass `--root-path` or `--root-podcast-path` if you need to select a destination 
 
 ## License and credits
 
-[Unlicense](LICENSE). Thanks to the original Zotify contributors, Googolplexed0, and librespot-python contributors. The streaming fork is pinned to commit `01abfc8ad012dbc40e90417e640faaf271ea2f98`; see `pyproject.toml`.
+[Unlicense](LICENSE). Thanks to the original Zotify contributors, Googolplexed0, and librespot-python contributors. The streaming fork is pinned to commit `55ffd1dd02781a434a6cafef1a85e3f87efa80fc`; see `pyproject.toml`.

@@ -12,7 +12,7 @@ from zotify.metadata import SongArchive
 def test_directory_archive_writes_five_manager_fields(track_graph):
     track, stack = track_graph(artist='First Artist', title='Song')
     path = track.output_path(stack)
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     archive = SongArchive(path.parent)
     archive.add_obj(track, path)
     row = Path(archive.path).read_text(encoding='utf-8').rstrip('\n').split('\t')
@@ -26,7 +26,7 @@ def test_directory_archive_writes_five_manager_fields(track_graph):
 def test_reusing_archive_instance_appends_instead_of_truncating(track_graph):
     track, stack = track_graph()
     path = track.output_path(stack)
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     archive = SongArchive(path.parent)
     archive.add_obj(track, path)
     track2, _ = track_graph(title='Second', track_id='5' * 22)
@@ -48,7 +48,7 @@ def test_global_archive_retains_upstream_isrc(track_graph):
 def test_tsv_metadata_cannot_add_columns_or_rows(track_graph):
     track, stack = track_graph(artist='First\tArtist', title='Title\r\nNew line')
     path = track.output_path(stack)
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     archive = SongArchive(path.parent)
     archive.add_obj(track, path)
     lines = Path(archive.path).read_text(encoding='utf-8').splitlines()
@@ -67,7 +67,7 @@ def test_legacy_parser_preserves_whitespace_in_last_field(tmp_path):
 def test_missing_archived_file_does_not_skip_download(track_graph):
     track, stack = track_graph()
     path = track.output_path(stack)
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     SongArchive(path.parent).add_obj(track, path)
     assert not track.check_skippable(stack)
     assert not track._real_filepaths
@@ -76,7 +76,7 @@ def test_missing_archived_file_does_not_skip_download(track_graph):
 def test_empty_archived_file_does_not_skip_download(track_graph):
     track, stack = track_graph()
     path = Path(track.output_path(stack))
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
     SongArchive(path.parent).add_obj(track, path)
     assert not track.check_skippable(stack)
@@ -85,7 +85,7 @@ def test_empty_archived_file_does_not_skip_download(track_graph):
 def test_existing_archived_file_skips_download(track_graph):
     track, stack = track_graph()
     path = Path(track.output_path(stack))
-    track.create_download_directory(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'fixture-audio')
     SongArchive(path.parent).add_obj(track, path)
     assert track.check_skippable(stack)

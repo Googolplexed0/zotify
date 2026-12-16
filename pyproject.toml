@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zotify"
-version = "0.21.0"
+version = "0.22.2"
 description = "A highly customizable music and podcast downloader"
 authors = [
   { name = "Zotify Contributors" },
@@ -23,7 +23,7 @@ classifiers = [
   "Operating System :: OS Independent"
 ]
 dependencies = [
-  "librespot @ git+https://github.com/Googolplexed0/librespot-python.git@01abfc8ad012dbc40e90417e640faaf271ea2f98",
+  "librespot @ git+https://github.com/Googolplexed0/librespot-python.git@55ffd1dd02781a434a6cafef1a85e3f87efa80fc",
   "ffmpy",
   "music_tag",
   "Pillow",
@@ -37,5 +37,5 @@ dependencies = [
 [project.scripts]
 zotify = "zotify.__main__:main"
 
-[tool.uv]
-config-settings = { editable_mode = "compat" }
+[tool.uv.config-settings]
+editable_mode = "compat"

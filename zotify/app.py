@@ -132,7 +132,7 @@ def perform_query(args: Namespace) -> None:
                 urls: str = args.urls
             elif args.file_of_urls:
                 if file_has_content(args.file_of_urls):
-                    with open(args.file_of_urls, 'r', encoding='utf-8') as file:
+                    with pathlike_open_safe(args.file_of_urls, 'r') as file:
                         urls = " ".join([line.strip() for line in file.readlines()])
                 else:
                     Printer.hashtaged(PrintChannel.ERROR, f'FILE {args.file_of_urls} NOT FOUND')

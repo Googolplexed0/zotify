@@ -1,45 +1,41 @@
 from __future__ import annotations
 import ffmpy
-import requests
 import subprocess
 from time import time, sleep
 from uuid import uuid4
 
-from zotify.config import Zotify, Streamer
+from zotify.config import Zotify, Streamer, HTTPError
 from zotify.path_collision import request_suffixed_download_approval
 from zotify.utils import *
 
 
-class DynamicClassNameAttrs(type):
-    def __init__(cls, name, bases, attrs):
-        super().__init__(name, bases, attrs)
+class HierarchicalNode():
+    _root_node = False
+    ALL_NODES: dict[HierarchicalNode, HierarchicalNode] = {}
+    
+    def __init_subclass__(cls):
         cls.clsn = "".join([" " + c if c.isupper() else c for c in cls.__name__])[1:]
         cls.type_attr = cls.clsn.lower()
         cls.lowers = cls.type_attr.removesuffix("y") +\
-                     ("ie" if cls.type_attr.endswith("y") else "") +\
-                     ("s" if not cls.type_attr.endswith("s") else "")
+                        ("ie" if cls.type_attr.endswith("y") else "") +\
+                        ("s" if not cls.type_attr.endswith("s") else "")
         cls.uppers = cls.lowers.upper()
-
-
-class HierarchicalNode(metaclass=DynamicClassNameAttrs):
-    _root_node = False
-    ALL_NODES: dict[HierarchicalNode, HierarchicalNode] = {}
     
     def __init__(self):
         self.parents:           set[HierarchicalNode] = set()
         self.children:          set[HierarchicalNode] = set()
         self.ALL_NODES[self] = self
-        super().__init__() # handle add-on classes
+        super().__init__() # handle mix-in classes
     
     @classmethod
     def get_if_exists(cls, node_comparable) -> HierarchicalNode | None:
         return cls.ALL_NODES.get(node_comparable)
     
-    def adopt(self, child_to_be: HierarchicalNode):
+    def adopt(self, child_to_be: HierarchicalNode) -> None:
         self.children.add(child_to_be)
         child_to_be.parents.add(self)
     
-    def be_supervised(self, parent_to_be: HierarchicalNode):
+    def be_supervised(self, parent_to_be: HierarchicalNode) -> None:
         self.parents.add(parent_to_be)
         parent_to_be.children.add(self)
 
@@ -54,7 +50,7 @@ class Content(HierarchicalNode):
     _url = ""
     
     def __init__(self, uri: str):
-        self.uri = uri 
+        self.uri = uri
         # URIs are immutable, tied to hash and equality, and must exist before HierarchicalNode init
         # uri   == {type} : {id}
         # user  == user   : {user}:{type}:{id}
@@ -63,13 +59,11 @@ class Content(HierarchicalNode):
         super().__init__()
         self.id = self.uri.split(":", 1)[-1] # mutable, may be changed by automatic relinking in parse_metadata
         self.is_local = self.id.count(":") > 0
-        
         self._downloaded: bool = False
-        self._hasMetadata: bool = False
         
         self.name: str = None
     
-    def __eq__(self, other) -> bool:
+    def __eq__(self, other):
         if isinstance(other, Content): return self.uri == other.uri
         elif isinstance(other, str): return self.uri == other
         return False
@@ -87,8 +81,10 @@ class Content(HierarchicalNode):
             if val:                         vals.append(str(val))
         return " - ".join(vals) if vals else default
     
-    def full_metadata(self) -> bool:
-        return bool(self.name)
+    def needs_metadata(self)  -> bool:                      return self.name is None
+    def needs_expansion(self) -> bool:                      return False
+    def needs_recursion(self) -> bool:                      return False
+    def check_skippable(self, ps: ParentStack) -> bool:     return False
     
     def regex_check(self, skip_debug_print: bool = False) -> bool:
         if self._regex_flag is None: return False
@@ -131,15 +127,8 @@ class Content(HierarchicalNode):
             resp = Zotify.invoke_url(f'{cls._url}/{uri.split(":")[-1]}?{MARKET_APPEND}{argstr}')
         else:
             resp = Zotify.invoke_libre_md(cls, uri)
-            if cls is Track and resp.get(DURATION):
-                resp[DURATION_MS] = resp.pop(DURATION)
-                if resp[ALBUM]:
-                    resp[ALBUM][ALBUM_TYPE] = str.lower(resp[ALBUM].pop(TYPE))
-            elif cls is Album and resp.get(TYPE):
-                resp[ALBUM_TYPE] = str.lower(resp.pop(TYPE))
-            elif cls is Playlist and resp.get(ATTRIBUTES):
-                resp.update(resp.pop(ATTRIBUTES))
-            resp.update({URI: ":" + uri, TYPE: cls.type_attr})
+            from zotify.metadata import regularize_libre_md
+            regularize_libre_md(cls, resp, uri)
         if resp: return resp
         else:    raise ValueError("No Metadata Fetched")
     
@@ -162,7 +151,11 @@ class Content(HierarchicalNode):
                                                     'RECOMMENDED TO SET CONFIG "API_CLIENT_LEGACY = False"')
             Zotify.LEGACY_API_ENDOINTS = False
         elif Zotify.ALLOW_LIBRE_BULK:
-            resps = Zotify.invoke_libre_bulk_md(ContClass, uris)
+            with Loader(f"Fetching bulk {loader_text} information (unsafe)...", disabled=hide_loader):
+                resps = Zotify.invoke_libre_bulk_md(ContClass, uris)
+                from zotify.metadata import regularize_libre_md
+                for resp, uri in zip(resps, uris): regularize_libre_md(ContClass, resp, uri)
+            if resps: return resps
         
         suffix = "..." if Zotify.CONFIG.permit_client_api() else " (unsafe)..."
         loader = Loader(f"Fetching {loader_text} information{suffix}", disabled=hide_loader)
@@ -173,6 +166,34 @@ class Content(HierarchicalNode):
                 resps.append(ContClass.fetch_metadata(uri))
             return resps
     
+    def parse_metadata(self, relative: Content | None, resp: dict) -> None:
+        from zotify.metadata import MetadataIO
+        for k, v in MetadataIO().from_resp(self, relative, resp):
+            if v is None: continue
+            elif k == ID and self.id != v: # handle automatic relinking
+                Printer.debug(f"Updated {self.clsn} {self.name} ({self.uri}) ID to {self.id}")
+                setattr(self, ID, v)
+            elif isinstance(self, Container) and getattr(self, k, None) is self._main_items:
+                self._main_items.extend(v)
+                self._update_child_based_metadata()
+            elif k == IS_LOCAL:
+                # Preserve fork handling for playlist wrapper metadata without
+                # allowing a wrapper's false value to demote an existing local item.
+                if v:
+                    self.is_local = True
+            elif relative and k in {ADDED_AT, ADDED_BY, ALBUM_GROUP}:
+                relational_attr: dict[Container, str | bool | User] = getattr(self, k)
+                relational_attr.update({relative: v})
+            elif getattr(self, k, None) is None:
+                setattr(self, k, v)
+    
+    @classmethod
+    def fetch_map_fix(cls, objs: set[Content], ContClass: type[Content], loader_text: str = None, hide_loader: bool = False) -> None:
+        uri_map: dict[str, DLContent | Container] = {o.uri: o for o in objs}
+        item_resps = cls.fetch_uris_metadata(uri_map.keys(), ContClass, loader_text=loader_text, hide_loader=hide_loader)
+        for c, resp in zip(uri_map.values(), item_resps):
+            c.parse_metadata(None, resp) # objects must aready exist on hierarchy!
+    
     def make_or_link_relative(self, relative_uri: str, RelativeClass: type[Content], make_parent: bool = False) -> Content | Container:
         relative_to_be = self.get_if_exists(relative_uri)
         if relative_to_be is None:
@@ -181,28 +202,7 @@ class Content(HierarchicalNode):
         self.be_supervised(relative_to_be) if make_parent else self.adopt(relative_to_be)
         return relative_to_be
     
-    def parse_metadata(self, relative: Content | None, resp: dict):
-        from zotify.metadata import MetadataIO
-        for k, v in MetadataIO().from_resp(self, relative, resp):
-            if v is None: continue
-            elif k == ID and self.id != v: # handle automatic relinking
-                Printer.debug(f"Updated {self.clsn} {self.name} ({self.uri}) ID to {self.id}")
-                setattr(self, ID, v)
-            elif isinstance(self, Container) and k in self.__dict__ and getattr(self, k) == getattr(self, "_main_items"):
-                self._main_items.extend(v)
-            elif k == IS_LOCAL:
-                # A playlist wrapper can mark a Spotify-looking URI as local.
-                # Promote existing track metadata without demoting local URIs.
-                if v:
-                    self.is_local = True
-            elif relative and k in {ADDED_AT, ADDED_BY, ALBUM_GROUP}:
-                relational_attr: dict[Container, str | bool | User] = getattr(self, k)
-                relational_attr.update({relative: v})
-            elif not self._hasMetadata or getattr(self, k, None) is None:
-                setattr(self, k, v)
-        self._hasMetadata = self.full_metadata()
-    
-    def parse_relatives(self, resps: list[dict[str, str] | None], RelativeClasses: type[Content] | tuple[type[Content], ...],
+    def parse_relatives(self, resps: list[dict[str, str] | None], RelativeClasses: type[Content] | tuple[type[Content]],
                         make_parent: bool = False) -> list[Content | Container | None]:
         RelativeClasses = RelativeClasses if isinstance(RelativeClasses, tuple) else (RelativeClasses,)
         type_selector = tuple(cls.type_attr for cls in RelativeClasses)
@@ -211,7 +211,7 @@ class Content(HierarchicalNode):
         for i, resp in enumerate(resps):
             if not resp or not resp.get(TYPE) or not resp.get(URI):
                 reason = "EXPECTED RESPONSE FOR" if not resp else (f"{TYPE} OF" if not resp.get(TYPE) else f"{URI} OF")
-                relation = "PARENT" if make_parent else f"CHILD #{i+1 if not isinstance(self, Container) else self.ccount+i+1}"
+                relation = "PARENT" if make_parent else f"CHILD #{i+1 if not isinstance(self, Container) else self.ccount()+i+1}"
                 with Printer.pause_loader():
                     Printer.hashtaged(PrintChannel.WARNING, f'MISSING {reason} RELATED METADATA OBJECT\n' +
                                                             f'PARSING {relation} OF {self.clsn} ({self.id})\n' +
@@ -243,42 +243,31 @@ class Content(HierarchicalNode):
         with Loader(f"Parsing {loader_text} information...", disabled=hide_loader):
             objs: list[Content | Container] = self.parse_relatives(item_resps, ContClass)
             
-            if not objs or not any(objs) or not isinstance(objs[0], Container):
-                return objs
+            containers = [o for o in objs if o and isinstance(o, Container)]
+            if not containers: return objs
             
-            # missing children, only findale with Developer Client
-            if Zotify.CONFIG.permit_client_api():
-                for obj in objs:
-                    if obj._needs_expansion: obj.grab_more_children(hide_loader=True)
-            elif any(obj._needs_expansion for obj in objs):
+            # handle expansion (missing children)
+            expan_objs = [c for c in containers if c.needs_expansion()]
+            if expan_objs and not Zotify.CONFIG.permit_client_api():
                 Printer.hashtaged(PrintChannel.WARNING, f'SOME {ContClass.uppers} NEED EXPANSION, WHICH REQUIRES A CLIENT API\n' +
-                                                        f'THESE {ContClass.uppers} WILL BE MISSING SOME OR ALL {ContClass._contains.uppers}:\n' +
-                                                        '"' + '"\n'.join(obj.name for obj in objs if obj._needs_expansion) + '"')
+                                                        f'THESE {ContClass.uppers} WILL BE MISSING SOME OR ALL {ContClass.allcont}:\n' +
+                                                        '"' + '"\n'.join(o.name for o in expan_objs) + '"')
+            for obj in expan_objs: obj.grab_more_children(hide_loader=True)
             
-            # children missing metadata
-            recurs_objs = [o for o in objs if isinstance(o, Container) and o._needs_recursion]
-            if recurs_objs:
-                recurs_children: list[Container] = []
-                for recurs_obj in recurs_objs:
-                    recurs_children.extend(recurs_obj._main_items)
-                contains: tuple[type[Content], ...] = recurs_objs[0]._contains
-                for recurse_type in contains if isinstance(contains, tuple) else (contains,):
-                    recurse_uris = [
-                        item.uri for item in recurs_children
-                        if isinstance(item, recurse_type)
-                        and not getattr(item, "is_local", False)
-                        and getattr(item, "is_playable", None) is not False
-                    ]
-                    if not recurse_uris:
-                        continue
-                    recurs_item_resps = self.fetch_uris_metadata(recurse_uris, recurse_type, hide_loader=True)
-                    _ = self.parse_uris_metadata(recurs_item_resps, recurse_type, hide_loader=True)
+            # handle recursion (unfinished children)
+            recurs_objs = [c for c in containers if c.needs_recursion()]
+            if not recurs_objs: return objs
+            recurs_children = set().union(*(set(c._main_items) for c in recurs_objs))
+            for recurse_type in ContClass._contains:
+                recursers = {o for o in recurs_children if isinstance(o, recurse_type) and o.needs_metadata()
+                             and not o.is_local and o.is_playable is not False}
+                if recursers:
+                    self.fetch_map_fix(recursers, recurse_type, hide_loader=True)
+            for o in recurs_objs: o._update_child_based_metadata()
+            
             return objs
     
-    def check_skippable(self, parent_stack: ParentStack) -> bool:
-        return False
-    
-    def mark_downloaded(self, ps: ParentStack | None = None, path: PurePath | None = None):
+    def mark_downloaded(self, ps: ParentStack | None = None, path: PurePath | None = None) -> None:
         if isinstance(self, Container) and not isinstance(self, Query):
             self._downloaded = all(c._downloaded for c in self._main_items)
         elif not isinstance(self, DLContent):
@@ -328,23 +317,17 @@ class DLContent(Content):
             sleep(waittime)
     
     # placeholder func, overwrite in each child class
-    def fill_output_template(self, parent_stack: ParentStack, output_template: str = ""):
+    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> str:
         pass
     
     def output_path(self, parent_stack: ParentStack, output_template: str = "") -> PurePath:
-        try: # metadata path using child class custom metadata
-            return self.fill_output_template(parent_stack, output_template)
+        try: template = self.fill_output_template(parent_stack, output_template)
         except Exception as e:
             Printer.hashtaged(PrintChannel.WARNING, f'FAILED TO FILL {self.clsn} OUTPUT TEMPLATE\n' +
-                                                    f'ERROR: {str(e)}\n' + 
+                                                    f'ERROR: {str(e)}\n' +
                                                     f'FALLING BACK TO DEFAULT OUTPUT PATH')
-            return self._path_root / f"{self.id}.{self._ext}"
-    
-    @staticmethod
-    def create_download_directory(dir_path: str | PurePath):
-        Path(dir_path).mkdir(parents=True, exist_ok=True)
-        if Zotify.CONFIG.get_no_dir_archives(): return
-        Path(dir_path).joinpath('.song_ids').touch() # add hidden file with song ids
+            template = self.id
+        return self._path_root / f"{template}.{self._ext}"
     
     def check_skippable(self, parent_stack: ParentStack) -> bool:
         if self.is_local:
@@ -406,26 +389,29 @@ class DLContent(Content):
         
         return False
     
-    def fetch_stream(self):
+    def fetch_stream(self) -> Streamer | None:
         stream_retry = 0
-        while not (stream := Zotify.get_content_stream(self)):
-            if stream_retry >= Zotify.CONFIG.get_retry_attempts(): break
-            stream_retry += 1; sleep(Zotify.CONFIG.get_retry_delay())
+        while stream_retry <= Zotify.CONFIG.get_retry_attempts():
+            if stream_retry: sleep(retry_delay)
+            if stream := Zotify.get_content_stream(self): break
+            retry_delay = Zotify.CONFIG.get_retry_delay(stream_retry)
+            stream_retry += 1
         if stream is None:
-            Printer.hashtaged(PrintChannel.ERROR, f'SKIPPING {self.clsn.upper()} - FAILED TO GET CONTENT STREAM\n' +
-                                                  f'{self.clsn}_ID: {self.id}')
+            Printer.hashtaged(PrintChannel.ERROR, f'SKIPPING {self.clsn.upper()} "{self}"\n'
+                                                  f'FAILED TO FETCH CONTENT STREAM - {self.clsn}_ID: {self.id}')
         return stream
     
-    def fetch_stream_content(self, stream: Streamer, temppath: PurePath, parent_stack: ParentStack) -> str:
+    def fetch_stream_content(self, stream: Streamer, temppath: PurePath, parent_stack: ParentStack) -> str | None:
+        t_per_byte = (self.duration_ms / 1000. / stream.size * Zotify.CONFIG.get_dl_rate_limter()) if self.duration_ms else 0
         disable = Zotify.CONFIG.get_standard_interface() or not Zotify.CONFIG.get_show_download_pbar()
         pbar = Printer.pbar(desc=str(self), total=stream.size, unit='B', unit_scale=True,
                             unit_divisor=1024, disable=disable, pbar_stack=parent_stack.PBARS)
-        Path(temppath.parent).mkdir(parents=True, exist_ok=True)
-        try:
-            with open(temppath, 'wb') as file:
+        time_elapsed_dl = None
+        
+        def read_stream_to_end() -> str:
+            with pathlike_open_safe(temppath, 'wb') as file:
                 no_responses = 0
                 time_start = time()
-                t_per_byte = (self.duration_ms / 1000. / stream.size * Zotify.CONFIG.get_dl_rate_limter()) if self.duration_ms else 0
                 while no_responses < 5:
                     bytes_r = file.write(stream.stream().read(Zotify.CONFIG.get_chunk_size()))
                     if bytes_r:
@@ -434,15 +420,31 @@ class DLContent(Content):
                     else:
                         no_responses += 1
                         sleep(0.05)
-                # if Zotify.CONFIG.get_download_real_time():
-                    #     elapsed_real = time() - time_start
-                    #     elapsed_want = (pbar.n / stream.size) * (self.duration_ms/1000)
-                    # if elapsed_want > elapsed_real:
-                    #     sleep(elapsed_want - elapsed_real)
-        finally:
-            pbar.close(); pbar.clear()
+            return fmt_duration(time() - time_start)
         
-        return fmt_duration(time() - time_start)
+        stream_retry = 0
+        while stream_retry <= Zotify.CONFIG.get_retry_attempts():
+            if stream_retry:
+                Printer.hashtaged(PrintChannel.WARNING, f'STREAM READ INTERRUPTED {retry_text}- RETRYING\n' +
+                                                        f'RECONNECTING TO NEW ACCESS POINT\n' +
+                                                        f'RESTARTING DOWNLOAD OF {self.clsn.upper()} "{self}"')
+                Zotify.reconnect()
+                sleep(retry_delay)
+                pbar.reset()
+            try:
+                if time_elapsed_dl := read_stream_to_end(): break
+            except BaseException as e:
+                Path(temppath).unlink(missing_ok=True)
+                if not isinstance(e, Exception): # do not retry on KeyboardInterrupt
+                    pbar.close(); pbar.clear(); raise 
+            retry_text = f"(RETRY {stream_retry}) " if stream_retry else ""
+            retry_delay = Zotify.CONFIG.get_retry_delay(stream_retry)
+            stream_retry += 1
+        if time_elapsed_dl is None:
+            Printer.hashtaged(PrintChannel.ERROR, f'SKIPPING {self.clsn.upper()} "{self}"\n' +
+                                                  f'FAILED TO READ CONTENT STREAM - {self.clsn}_ID: {self.id}')
+        pbar.close(); pbar.clear()
+        return time_elapsed_dl
     
     @staticmethod
     def run_ffm(in_path: PurePath, in_cmd: list[str] | None, out_path: PurePath | None = None, out_cmd: list[str] | None = None) -> str:
@@ -455,6 +457,7 @@ class DLContent(Content):
             FFclass = ffmpy.FFmpeg
             ff_config["global_options"].append('-y')
             ff_config["outputs"] = {out_path: out_cmd}
+            Path(out_path.parent).mkdir(parents=True, exist_ok=True)
         
         stdout, stderr = FFclass(**ff_config).run(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         loggable_output = ("STDOUT:\n" + (stdout.decode().replace('\r\n', '\n') if stdout else ""),
@@ -505,7 +508,7 @@ class DLContent(Content):
             return
     
     # placeholder func, overwrite in each child class
-    def download(self, parent_stack: ParentStack):
+    def download(self, parent_stack: ParentStack) -> None:
         pass
     
     def clone_file(self, parent_stack: ParentStack, source_path: PurePath | None = None) -> bool:
@@ -540,9 +543,9 @@ class DLContent(Content):
         return True
 
 
-class HasArtists:
+class HasArtists():
     def __init__(self):
-        self.artists        : list[Artist]          = None
+        self.artists        : list[Artist | None]          = None
         super().__init__()
     
     def artist_names(self, FORCE_STR: bool = False) -> None | str | list[str]:
@@ -552,7 +555,7 @@ class HasArtists:
         if not delim and FORCE_STR: return ", ".join(artist_names)
         elif not delim:             return artist_names
         else:                       return delim.join(artist_names)
-class HasGenres: # only fetched if config set
+class HasGenres():      # only fetched if config set
     def __init__(self):
         self.genres         : list[str]             = None
         super().__init__()
@@ -564,12 +567,52 @@ class HasGenres: # only fetched if config set
         elif not delim and FORCE_STR:               return ", ".join(self.genres)
         elif not delim:                             return self.genres
         else:                                       return delim.join(self.genres)
-class IsAddable: # set by Playlist API
+class HasImage():
+    _MAGIC_NUMBERS = {
+        b'\xff\xd8\xff': '.jpg',
+        b'\x89PNG\r\n\x1a\n': '.png',
+        b'GIF87a': '.gif',
+        b'GIF89a': '.gif',
+        b'BM': '.bmp'
+    }
+    
+    def __init__(self):
+        self._image         : bytes                 = None
+        self.image_url      : str                   = None
+        super().__init__()
+    
+    def get_image(self) -> bytes | None:
+        if self._image: return self._image
+        elif not self.image_url: return
+        
+        image_retry = 0
+        while image_retry <= Zotify.CONFIG.get_retry_attempts():
+            if image_retry: sleep(retry_delay)
+            try: self._image: bytes | None = Zotify.get_request(self.image_url).content
+            except: pass
+            if self._image: break
+            retry_delay = Zotify.CONFIG.get_retry_delay(image_retry)
+            image_retry += 1
+        if not self._image:
+            Printer.hashtaged(PrintChannel.WARNING, f'FAILED TO FETCH {self.uppers} IMAGE')
+            self._image = None
+        
+        return self._image
+    
+    def image_to_file(self, no_suffix_path: PurePath) -> None:
+        if not self._image: return
+        file_suffix = ".jpg" # assumed encoding
+        for k, v in self._MAGIC_NUMBERS.items():
+            if self._image.startswith(k): file_suffix = self._MAGIC_NUMBERS[k]; break
+        path = ensure_path_is_file(no_suffix_path.with_suffix(file_suffix), "")
+        if file_has_content(path): return
+        with pathlike_open_safe(path, 'wb') as f: f.write(self._image)
+class IsAddable():      # set by Playlist API
     def __init__(self):
         self.added_at       : dict[Playlist, str]   = {}
         self.added_by       : dict[Playlist, User]  = {}
         super().__init__()
-class IsFavoritable: # set by UserItem API
+class IsFavoritable():  # set by UserItem API
     def __init__(self):
         self.added_at       : dict[UserItem, str]   = {}
         super().__init__()
@@ -583,7 +626,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
     _ext = EXT_MAP.get(Zotify.CONFIG.get_download_format().lower(), "ogg")
     _url = TRACK_URL
     
-    def __init__(self, uri: str) -> None:
+    def __init__(self, uri: str):
         super().__init__(uri)
         self.album          : Album                 = None
         self.disc_number    : int                   = None
@@ -593,7 +636,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         self.track_number   : int                   = None
         self.upc            : str                   = None # Universal Product Code (Type-A)
     
-    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> PurePath:
+    def fill_output_template(self, parent_stack: ParentStack, output_template: str = "") -> str:
         parent: Container = parent_stack[-2]
         if not output_template:
             try:
@@ -650,7 +693,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             components.append(component)
         output_template = '/'.join(components)
         
-        return Zotify.CONFIG.get_root_path() / f"{output_template}.{self._ext}"
+        return output_template
     
     def check_skippable(self, parent_stack: ParentStack) -> bool:      
         if super().check_skippable(parent_stack): return True
@@ -696,22 +739,23 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             Printer.hashtaged(PrintChannel.SKIPPING, f'LYRICS FOR "{self}" ({e.args[0]})')
             return
         
+        lrc_header = [
+            f"[ti: {self.name}]\n",
+            f"[ar: {self.artist_names(FORCE_STR=True)}]\n",
+            f"[al: {self.album.name}]\n",
+            f"[length: {self.duration_ms // 60000}:{(self.duration_ms % 60000) // 1000}]\n",
+            f"[by: Zotify v{Zotify.VERSION}]\n",
+            "\n"
+        ]
+        
         if Zotify.CONFIG.get_lyrics_to_file():
             lyricdir = Zotify.CONFIG.get_lyrics_location()
-            if lyricdir is None:
+            if not lyricdir:
                 lyricdir = self.output_path(parent_stack).parent
-            Path(lyricdir).mkdir(parents=True, exist_ok=True)
-            
             lrc_filename = self.output_path(parent_stack, Zotify.CONFIG.get_lyrics_filename()).stem
-            
-            with open(lyricdir / f"{lrc_filename}.lrc", 'w', encoding='utf-8') as file:
+            lcr_path = ensure_path_is_file(lyricdir, f"{lrc_filename}.lrc")
+            with pathlike_open_safe(lcr_path, 'w') as file:
                 if Zotify.CONFIG.get_lyrics_header():
-                    lrc_header = [f"[ti: {self.name}]\n",
-                                  f"[ar: {self.artist_names(FORCE_STR=True)}]\n",
-                                  f"[al: {self.album.name}]\n",
-                                  f"[length: {self.duration_ms // 60000}:{(self.duration_ms % 60000) // 1000}]\n",
-                                  f"[by: Zotify v{Zotify.VERSION}]\n",
-                                  "\n"]
                     file.writelines(lrc_header)
                 file.writelines(self.lyrics)
     
@@ -755,6 +799,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             if source and self.clone_file(parent_stack, source):
                 if Zotify.CONFIG.get_optimized_dl(): self.clone_to_all()
                 return
+
         
         Interface.bind(parent_stack)
         with self.set_dl_status("Preparing Download"):
@@ -768,13 +813,12 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         
         if (stream := self.fetch_stream()) is None: return
         self.set_dl_status("Downloading Stream")
-        time_elapsed_dl = self.fetch_stream_content(stream, temppath, parent_stack)
+        if (time_elapsed_dl := self.fetch_stream_content(stream, temppath, parent_stack)) is None: return
         
         if not Zotify.CONFIG.get_always_check_lyrics():
             self.fetch_lyrics(parent_stack)
         
         with self.set_dl_status("Converting File"):
-            self.create_download_directory(path.parent)
             time_elapsed_ffmpeg = self.convert_audio_format(temppath, path) # temppath -> path here
             if time_elapsed_ffmpeg is None:
                 if self._ext == "mp3":
@@ -788,7 +832,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
             self.write_audio_tags(path)
             if self.album: self.album.save_album_art_to_file(path, parent_stack)
         except NotImplementedError as e:
-            if not "Mutagen type" in e.args[0]: raise
+            if not isinstance(e.args[0], str) or "Mutagen type" not in e.args[0]: raise
             err_codec = e.args[0].removeprefix("Mutagen type ").removesuffix(" not implemented")
             Printer.hashtaged(PrintChannel.ERROR,  'FAILED TO WRITE METADATA\n' +
                                                   f'FILE "{self.rel_path(path)}" OF MEDIA TYPE {err_codec}\n' +
@@ -803,7 +847,7 @@ class Track(DLContent, HasArtists, HasGenres, IsAddable, IsFavoritable):
         self.wait_between_downloads()
 
 
-class Episode(DLContent, IsAddable):
+class Episode(DLContent, HasImage, IsAddable):
     _path_root: PurePath = Zotify.CONFIG.get_root_podcast_path()
     _regex_flag = Zotify.CONFIG.get_regex_episode()
     _to_str_attrs = [SHOW, NAME]
@@ -824,11 +868,11 @@ class Episode(DLContent, IsAddable):
         self.restricted_reason      : str       = None
         self.show                   : Show      = None
     
-    def fill_output_template(self, parent_stack: list[Container], output_template: str = "") -> PurePath:
+    def fill_output_template(self, parent_stack: list[Container], output_template: str = "") -> str:
         show_directory = self.fix_filename(self.show.name)
         if show_directory in {'.', '..'}:
             raise ValueError('Output component cannot be a dot directory')
-        return self._path_root / show_directory / (self.fix_filename(str(self)) + f".{self._ext}")
+        return f"{show_directory}/{self.fix_filename(str(self))}"
     
     def fetch_partner_url(self) -> str | None:
         resp = Zotify.invoke_url(PARTNER_URL + self.id + '"}&extensions=' + PERSISTED_QUERY, force_login5=True)
@@ -847,30 +891,27 @@ class Episode(DLContent, IsAddable):
     def download_directly(self, path: PurePath) -> str:
         time_start = time()
         
-        r = requests.get(self.partner_url, stream=True, allow_redirects=True)
-        if r.status_code != 200:
-            r.raise_for_status()  # Will only raise for 4xx codes, so...
-            raise RuntimeError(f"Request to {self.partner_url} returned status code {r.status_code}")
-        file_size = int(r.headers.get('Content-Length', 0))
+        http = Zotify.get_request(self.partner_url, stream=True, allow_redirects=True)
+        if not http.content:            raise HTTPError("No response received")
+        elif http.status_code != 200:   raise HTTPError(f"{http.status_code} Error: {http.reason} for url: {self.partner_url}")
+        file_size = int(http.headers.get('Content-Length', 0))
         desc = "" if file_size else "(Unknown total file size)"
         
-        path = Path(path).expanduser().resolve()
-        with Printer.pbar_stream(r.raw, desc=desc, total=file_size) as f_stream:
+        with Printer.pbar_stream(http.raw, desc=desc, total=file_size) as f_stream:
             self.set_dl_status("Downloading Stream")
             pathlike_move_safe(f_stream, path)
         
         time_dl_end = time()
         return fmt_duration(time_dl_end - time_start)
     
-    def download(self, parent_stack: ParentStack):
+    def download(self, parent_stack: ParentStack) -> None:
         if not Zotify.CONFIG.get_optimized_dl() and self._downloaded and self.clone_file(parent_stack):
             Printer.hashtaged(PrintChannel.SKIPPING, f'"{self}" ({self.clsn.upper()} ALREADY DOWNLOADED THIS SESSION)\n' +
                                                      f'FILE COPIED TO NEW DESTINATION "{self.rel_path(parent_stack)}"')
             return
         elif Zotify.CONFIG.get_optimized_dl() and self._downloaded:
             if self.clone_to_all(): return
-        elif parent_stack.check_skippable():
-            return
+        elif parent_stack.check_skippable(): return
         
         Interface.bind(parent_stack)
         with self.set_dl_status("Preparing Download"):
@@ -885,7 +926,7 @@ class Episode(DLContent, IsAddable):
         if not self.fetch_partner_url():
             if (stream := self.fetch_stream()) is None: return
             self.set_dl_status("Downloading Stream")
-            time_elapsed_dl = self.fetch_stream_content(stream, temppath, parent_stack)
+            if (time_elapsed_dl := self.fetch_stream_content(stream, temppath, parent_stack)) is None: return
         else:
             try:
                 time_elapsed_dl = self.download_directly(temppath)
@@ -901,8 +942,7 @@ class Episode(DLContent, IsAddable):
             Printer.debug(f'Detected Codec: {codec}\n' +
                           f'File Extension Matched to: {ext}')
         except Exception as e:
-            # assume default codec since that's what the original library did
-            ext = ".mp3"
+            ext = ".mp3" # assume default codec since that's what the original library did
             if isinstance(e, ffmpy.FFExecutableNotFoundError):
                 Printer.hashtaged(PrintChannel.WARNING, 'FFMPEG NOT FOUND\n'+
                                                         'SKIPPING CODEC ANALYSIS - OUTPUT ASSUMED MP3')
@@ -914,7 +954,6 @@ class Episode(DLContent, IsAddable):
             path = path.with_suffix(ext)
         
         with self.set_dl_status("Converting File"):
-            self.create_download_directory(path.parent)
             time_elapsed_ffmpeg = self.convert_audio_format(temppath, path)
             if time_elapsed_ffmpeg is None:
                 path = pathlike_move_safe(temppath, path.with_suffix(ext))
@@ -928,52 +967,61 @@ class Episode(DLContent, IsAddable):
 
 class Container(Content):
     _show_pbar = not Zotify.CONFIG.get_standard_interface()
-    _contains = Content
+    _contains: tuple[type[Content]] = (Content,)
     _preloaded = 0
     _fetch_q = 50
     _nextable = True
     
+    def __init_subclass__(cls):
+        super().__init_subclass__()
+        cls.allcont = ", ".join(c.uppers for c in cls._contains)
+        cls.anycont = "/".join(c.clsn for c in cls._contains)
+    
     def __init__(self, uri: str):
         super().__init__(uri)
         self._main_items: list[DLContent | Container | None] = []
-        self._needs_expansion = False
-        self._needs_recursion = False
+    def ccount(self) -> int:                        return len(self._main_items)
+    def _expected_items(self) -> int | None:        return self.ccount()
+    def _update_child_based_metadata(self) -> None: return
     
-    @property
-    def ccount(self):
-        return len(self._main_items)
+    def needs_metadata(self)  -> bool:              return super().needs_metadata() or self._expected_items() is None
+    def needs_expansion(self) -> bool:              return self.ccount() == 0 or self.ccount() != self._expected_items()
+    def needs_recursion(self) -> bool:              return any(i.needs_metadata() for i in self._main_items)
+    
+    def recurse_DLC(self, include_none: bool = True) -> list[DLContent | None]:
+        dlc: list[DLContent | None] = []
+        for o in self._main_items:
+            if isinstance(o, DLContent):                    dlc.append(o)
+            elif isinstance(o, Container):                  dlc.extend(o.recurse_DLC())
+            elif isinstance(o, ParentStack) and o.real:     dlc.append(o[-1])
+            elif include_none:                              dlc.append(None)
+        return dlc
     
     def fetch_items(self, args: list[str] = [], hide_loader: bool = False) -> list[dict]:
-        item_key = ITEMS if isinstance(self, Playlist) else self._contains.lowers
+        item_key = ITEMS if len(self._contains) > 1 else self._contains[0].lowers
+        if not Zotify.CONFIG.permit_client_api(): return [] # SHOULD never happen...
         with Loader(f'Fetching {self.type_attr} {item_key}...', disabled=hide_loader):
             argstr = arg_comb(self._fetch_args, *args)
             if self._nextable:
                 resp = Zotify.invoke_url_nextable(f'{self._url}/{self.id}/{item_key.replace(" ", "-")}?{MARKET_APPEND}{argstr}',
-                                                  params={LIMIT: self._fetch_q, OFFSET: self.ccount})
+                                                  params={LIMIT: self._fetch_q, OFFSET: self.ccount()})
             else:
                 resp = Zotify.invoke_url(f'{self._url}/{self.id}/{item_key.replace(" ", "-")}?{MARKET_APPEND}{argstr}')
                 _, resp = resp.popitem()
             return resp
     
-    def recurse_DLC(self) -> list[DLContent | None]:
-        dlc = []
-        for c in self._main_items:
-            if isinstance(c, DLContent):    dlc.append(c)
-            elif isinstance(c, Container):  dlc.extend(c.recurse_DLC())
-            else:                           dlc.append(None)
-        return dlc
-    
-    def grab_more_children(self, hide_loader: bool = False) -> list[dict]:
+    def grab_more_children(self, hide_loader: bool = False) -> None:
+        if not self.needs_expansion(): return
         item_resps = self.fetch_items(hide_loader=hide_loader)
         item_objs = self.parse_relatives(item_resps, self._contains)
         self._main_items.extend(item_objs)
-        self._needs_expansion = False
+        self._update_child_based_metadata()
     
     def pbar(self, items: list[DLContent | Container | None], ps: ParentStack) -> list[DLContent | Container]:
         real_items: list[DLContent | Container] = [c for c in items if c is not None]
         if not any(real_items): return []
         parent: DLContent | Container = ps[-1]
-        unit = "Content" if isinstance(parent._contains, tuple) else parent._contains.__name__
+        unit = "Content" if len(parent._contains) > 1 else parent._contains[0].clsn
         if isinstance(parent, Query) and not isinstance(parent, UserItem): # avoid overruling UserItem._contains
             unit = "Content" if Zotify.CONFIG.get_optimized_dl() else "URL"
         pbar: list[DLContent | Container] = Printer.pbar(real_items, parent.name, unit=unit, default_pos=7,
@@ -981,7 +1029,7 @@ class Container(Content):
         ps.PBARS.append(pbar)
         return pbar
     
-    def download(self, parent_stack: ParentStack):      
+    def download(self, parent_stack: ParentStack) -> None:      
         for item in self.pbar(self._main_items, parent_stack):
             parent_stack.extend([item])
             item.download(parent_stack)
@@ -990,7 +1038,7 @@ class Container(Content):
         self.mark_downloaded()
 
 
-class Playlist(Container):
+class Playlist(Container, HasImage):
     _show_pbar = Zotify.CONFIG.get_show_playlist_pbar()
     _to_str_attrs = [OWNER, NAME]
     _contains = (Track, Episode)
@@ -1001,26 +1049,23 @@ class Playlist(Container):
     
     def __init__(self, uri: str):
         super().__init__(uri)
-        self.tracks_or_eps      : list[Track | Episode]     = self._main_items
+        self.tracks_or_eps      : list[Track | Episode | None]  = self._main_items
         
-        self.collaborative      : bool                      = None
-        self.description        : str                       = None
-        self.deleted_by_owner   : bool                      = None
-        self.length             : int                       = None
-        self.image_url          : str                       = None
-        self.owner              : User                      = None
-        self.public             : bool                      = None
-        self.revision           : str                       = None
-        self.snapshot_id        : str                       = None
-        self.timestamp          : str                       = None
+        self.collaborative      : bool                          = None
+        self.description        : str                           = None
+        self.deleted_by_owner   : bool                          = None
+        self.length             : int                           = None
+        self.owner              : User                          = None
+        self.public             : bool                          = None
+        self.revision           : str                           = None
+        self.snapshot_id        : str                           = None
+        self.timestamp          : str                           = None
+    def _expected_items(self) -> int | None:                    return self.length
     
     def unwrap(self, playlist_items: list[dict[str, dict]]) -> list[dict | None]:
         tracks_eps_empty: list[dict] = [item.get(ITEM) for item in playlist_items]
         for i, track_or_ep, item in zip(range(len(playlist_items)), tracks_eps_empty, playlist_items):
-            if track_or_ep is None:
-                # Printer.debug(f'Playlist Item {self.ccount+i+1} ({IS_LOCAL} == {item.get(IS_LOCAL)})\n' +
-                #                 'Has Playlist Entry but no Metadata:', item)
-                continue
+            if track_or_ep is None: continue
             track_or_ep[ADDED_AT] = item.get(ADDED_AT)
             track_or_ep[ADDED_BY] = item.get(ADDED_BY)
             track_or_ep[IS_LOCAL] = item.get(IS_LOCAL)
@@ -1030,8 +1075,8 @@ class Playlist(Container):
         return self.unwrap( super().fetch_items(hide_loader=hide_loader) )
 
 
-class User(Container):
-    _contains = Playlist
+class User(Container, HasImage):
+    _contains = (Playlist,)
     _display_name_map = {}
     
     def __init__(self, uri: str):
@@ -1049,25 +1094,24 @@ class User(Container):
         return cls._display_name_map[username]
 
 
-class Album(Container, HasArtists, IsFavoritable):
+class Album(Container, HasArtists, HasImage, IsFavoritable):
     _regex_flag = Zotify.CONFIG.get_regex_album()
     _show_pbar = Zotify.CONFIG.get_show_album_pbar()
     _to_str_attrs = [ARTISTS, NAME]
     _to_db_attrs = [TOTAL_TRACKS, ARTISTS]
-    _contains = Track
+    _contains = (Track,)
     _preloaded = 50
     _url = ALBUM_URL
     
     def __init__(self, uri: str):
         super().__init__(uri)
-        self.tracks         : list[Track]           = self._main_items
+        self.tracks         : list[Track | None]    = self._main_items
         self.album_group    : dict[Container, str]  = {}   # only set by Artist Albums API
         
         self.album_type     : str                   = None
         self.compilation    : bool                  = None
         self.duration_ms    : int                   = None
         self.ean            : str                   = None # European Article Number
-        self.image_url      : str                   = None
         self.isrc           : str                   = None # International Standard Recording Code
         self.label          : str                   = None
         self.release_date   : str                   = None
@@ -1075,14 +1119,16 @@ class Album(Container, HasArtists, IsFavoritable):
         self.total_tracks   : int                   = None
         self.upc            : str                   = None # Universal Product Code (Type-A)
         self.year           : str                   = None
+    def _expected_items(self) -> int | None:        return self.total_tracks
     
-    def full_metadata(self) -> bool:
-        return bool(self.tracks)
-    
-    def grab_more_children(self, hide_loader: bool = False) -> list[dict]:
-        super().grab_more_children(hide_loader=hide_loader)
-        self.total_discs = str(self.tracks[-1].disc_number)
-        self.duration_ms = sum((int(t.duration_ms) for t in self.tracks))
+    # TODO expand duration_ms to all Content?
+    def _update_child_based_metadata(self) -> None:
+        if self.total_tracks is not None and self.ccount() == self.total_tracks:
+            disc_numbers = [t.disc_number for t in self.tracks if t and t.disc_number]
+            if disc_numbers:
+                self.total_discs = max(disc_numbers)
+        real_durs =           [t.duration_ms for t in self.tracks if t and t.duration_ms]
+        self.duration_ms = sum(real_durs) + (self.ccount() - len(real_durs)) * 3 * 60 * 1000
     
     def check_skippable(self, parent_stack: ParentStack) -> bool:
         discog_artist = next((p for p in parent_stack if isinstance(p, Artist)), None)
@@ -1107,73 +1153,60 @@ class Album(Container, HasArtists, IsFavoritable):
         
         return False
     
-    def save_album_art_to_file(self, filepath: PurePath, parent_stack: ParentStack):
-        if not Zotify.CONFIG.get_album_art_jpg_file() or self.image_url is None:
-            return
-        image_bytes = requests.get(self.image_url).content # expect jpeg
-        if not image_bytes:
-            return
-        album_path = filepath.with_name('cover.jpg');   a_exists = file_has_content(album_path)
-        single_path = filepath.with_suffix('.jpg');     s_exists = file_has_content(single_path)
-        Printer.logger(f"Album Art Detected: {a_exists}\n" +
-                       f"Single Art Detected: {s_exists}", PrintChannel.DEBUG)
-        if a_exists or s_exists:
-            return
-        jpg_path = album_path if len(parent_stack) > 1 and isinstance(parent_stack[-2], Album) else single_path
-        with open(jpg_path, 'wb') as f: f.write(image_bytes)
+    def save_album_art_to_file(self, filepath: PurePath, parent_stack: ParentStack) -> None:
+        if not Zotify.CONFIG.get_album_art_to_file(): return
+        downloaded_as_album = len(parent_stack) > 1 and isinstance(parent_stack[-2], Album)
+        self.image_to_file(filepath.with_name('cover') if downloaded_as_album else filepath.with_suffix(''))
 
 
-class Artist(Container, HasGenres):
+class Artist(Container, HasGenres, HasImage):
     _show_pbar = Zotify.CONFIG.get_show_artist_pbar()
     _to_str_attrs = [NAME, FOLLOWERS, GENRES]
     _to_db_attrs = [GENRES]
     _toptrackmode: bool = False # Zotify.get_artist_fetch_top_tracks(), not implemented
-    _contains = Album if not _toptrackmode else TopTrack
+    _contains = (Album,) if not _toptrackmode else (TopTrack,)
     _fetch_q = (20 if Zotify.CONFIG.permit_legacy_api() else 10) if not _toptrackmode else 100
     _nextable = not _toptrackmode
     _url = ARTIST_URL
     
     def __init__(self, uri: str):
         super().__init__(uri)
-        self._needs_expansion = True
-        self._needs_recursion = True
+        self.all_albums     : list[Album | None]        = self._main_items if not self._toptrackmode else None
+        self.top_tracks     : list[TopTrack | None]     = self._main_items if self._toptrackmode else None
         
-        self.all_albums     : list[Album]       = self._main_items if not self._toptrackmode else None
-        self.top_tracks     : list[TopTrack]    = self._main_items if self._toptrackmode else None
-        
-        self.albums         : list[Album]       = None
-        self.appears_on     : list[Album]       = None
-        self.biography      : str               = None
-        self.end_year       : str               = None
-        self.followers      : int               = None
-        self.genres         : list[str]         = None
-        self.singles        : list[Album]       = None
-        self.start_year     : str               = None
+        self.albums         : list[Album]               = None
+        self.appears_on     : list[Album]               = None
+        self.biography      : str                       = None
+        self.end_year       : str                       = None
+        self.followers      : int                       = None
+        self.genres         : list[str]                 = None
+        self.singles        : list[Album]               = None
+        self.start_year     : str                       = None
     
-    def full_metadata(self) -> bool:
-        return bool(self.genres)
+    def needs_metadata(self) -> bool:
+        return super().needs_metadata() or self.genres is None
 
 
-class Show(Container):
+class Show(Container, HasImage):
     _path_root: PurePath = Zotify.CONFIG.get_root_podcast_path()
     _show_pbar = Zotify.CONFIG.get_show_album_pbar()
     _to_str_attrs = [PUBLISHER, NAME]
     _to_str_attrs = [TOTAL_EPISODES]
-    _contains = Episode
+    _contains = (Episode,)
     _preloaded = 50
     _url = SHOW_URL
     
     def __init__(self, uri: str):
         super().__init__(uri)
-        self.episodes               : list[Episode]     = self._main_items
+        self.episodes               : list[Episode | None]  = self._main_items
         
-        self.consumption_order      : str               = None
-        self.description            : str               = None
-        self.explicit               : bool              = None
-        self.is_externally_hosted   : bool              = None
-        self.image_url              : str               = None
-        self.publisher              : str               = None
-        self.total_episodes         : int               = None
+        self.consumption_order      : str                   = None
+        self.description            : str                   = None
+        self.explicit               : bool                  = None
+        self.is_externally_hosted   : bool                  = None
+        self.publisher              : str                   = None
+        self.total_episodes         : int                   = None
+    def _expected_items(self) -> int | None:                return self.total_episodes
 
 
 # start not implemented
@@ -1187,7 +1220,7 @@ class Chapter(DLContent):
 
 class Audiobook(Container):
     _show_pbar = Zotify.CONFIG.get_show_album_pbar()
-    _contains = Chapter
+    _contains = (Chapter,)
     _preloaded = 50
     _url = AUDIOBOOK_URL
     
@@ -1214,8 +1247,8 @@ class ParentStack(list):
     """ Will contain DLContent as last item in self if complete.
         Possible to include a NoneType if metadata fails to fetch,
         where None will always be the last item if present """
-    SKIPPABLE_CACHE: dict[str, bool] = {}
-    PBARS                            = []
+    SKIPPABLE_CACHE: dict[int, bool] = {}
+    PBARS = []
     
     def __hash__(self: ParentStack | list[Content | None]):
         # this means Container._main_items with no metadata are indistinguishable,
@@ -1225,25 +1258,28 @@ class ParentStack(list):
     def __eq__(self: ParentStack | list[Content | None], other: ParentStack | list[Content | None]):
         return len(self) == len(other) and all(a == b for a, b in zip(self, other))
     
-    def __str__(self: ParentStack | list[Content | None]) -> str:
+    def __str__(self: ParentStack | list[Content | None]):
         return "[" + ' -> '.join([c.clsn if isinstance(c, Content) else "None" for c in self]) + "]"
+    
+    @property
+    def real(self: ParentStack | list[Content | None]) -> bool: return self[-1] is not None
     
     def check_skippable(self: ParentStack | list[Content | None], force_fetch: bool = False) -> bool:
         h = hash(self)
-        if h in self.SKIPPABLE_CACHE and not force_fetch: return self.SKIPPABLE_CACHE[h]
-        skip = self[-1] is None or any(c.check_skippable(self) for c in self[::-1])
+        if h in self.SKIPPABLE_CACHE and not force_fetch:
+            return self.SKIPPABLE_CACHE[h]
+        skip = not self.real or any(c.check_skippable(self) for c in self[::-1])
         self.SKIPPABLE_CACHE[h] = skip
         return skip
     
-    def download(self: ParentStack | list[DLContent | Container | None], _: ParentStack):
-        if self[-1] is None: 
-            Printer.hashtaged(PrintChannel.WARNING, f'ATTEMPTING TO DOWNLOAD A STACK THAT FAILED TO FETCH METADATA')
-            return
-        self[-1].download(self)
+    def download(self: ParentStack | list[DLContent | Container | None], _: ParentStack) -> None:
+        if self.real: return self[-1].download(self)
+        Printer.hashtaged(PrintChannel.WARNING, f'ATTEMPTING TO DOWNLOAD A STACK THAT FAILED TO FETCH METADATA')
 
 
 class Query(Container):
     _root_node = True
+    _contains: tuple[type[Content]] = ITEM_BULK_FETCH.keys()
     _show_pbar = Zotify.CONFIG.get_show_url_pbar()
     name = "Total Progress"
     
@@ -1277,7 +1313,7 @@ class Query(Container):
                       f'Parsed URI List ({n_urls}): {self.parsed_request}\n')
         return self
     
-    def handle_zmd_prefetch(self):
+    def handle_zmd_prefetch(self) -> None:
         if not Zotify.CONFIG.get_import_zmd(): return
         
         from zotify.metadata import MetadataIO
@@ -1285,7 +1321,7 @@ class Query(Container):
         
         def skip_fetch(uri: str) -> bool:
             zmd_cont: Content | None = self.get_if_exists(uri)
-            return zmd_cont and zmd_cont._hasMetadata
+            return zmd_cont and not zmd_cont.needs_metadata()
         
         self.prefetched_map = [{i: self.get_if_exists(uri) for i, uri in enumerate(uris) if skip_fetch(uri)}
                               for uris in self.parsed_request]
@@ -1298,9 +1334,9 @@ class Query(Container):
             item_resps_by_type.append(self.fetch_uris_metadata(uris, cont_type))
         return item_resps_by_type
     
-    def parse_query_metadata(self, item_resps_by_type: list[list[dict]], item_types: list[type[Content]] = ITEM_BULK_FETCH) -> None:
+    def parse_query_metadata(self, item_resps_by_type: list[list[dict]]) -> None:
         """ Writes list[list[Content]] to self.requested_objs """
-        for item_resps, item_type in zip(item_resps_by_type, item_types):
+        for item_resps, item_type in zip(item_resps_by_type, self._contains):
             self.requested_objs.append(self.parse_uris_metadata(item_resps, item_type))
         return self.requested_objs
     
@@ -1308,37 +1344,28 @@ class Query(Container):
         alltracks = {t for t in self.ALL_NODES if isinstance(t, Track)
                      and not t.is_local and t.is_playable is not False}
         
-        artists: set[Artist] = set().union(*(set(track.artists) for track in alltracks if track.artists))
-        artist_uris: dict[str, Artist] = {a.uri: a for a in artists if not a.is_local and not a._hasMetadata
-                                          and not "".join(a.name.lower().split()) == "variousartists"}
-        if Zotify.CONFIG.get_save_genres() and artist_uris:
-            artist_resps = self.fetch_uris_metadata(artist_uris.keys(), Artist, loader_text=GENRE)
-            for artist, artist_resp in zip(artist_uris.values(), artist_resps):
-                artist.parse_metadata(None, artist_resp)
-                artist._needs_expansion = False
+        artists = set().union(*(set(a for a in track.artists if a) for track in alltracks if track.artists))
+        if Zotify.CONFIG.get_save_genres():
+            artist_fix = {a for a in artists if not a.is_local and a.needs_metadata()
+                          and not "".join(a.name.lower().split()) == "variousartists"}
+            if artist_fix: self.fetch_map_fix(artist_fix, Artist, loader_text=GENRE)
             for track in alltracks:
-                genres: list[str] = [*set().union(*[set(artist.genres) for artist in track.artists if track.artists and artist.genres])]
-                genres.sort()
-                track.genres = genres
+                if not track.artists: continue
+                genres: set[str] = set().union(*(set(artist.genres) for artist in track.artists if artist and artist.genres))
+                track.genres = sorted(genres)
         
         albums = {track.album for track in alltracks if track.album and not track.album.is_local}
-        album_uris: dict[str, Album] = {a.uri: a for a in albums if not a._hasMetadata}
-        if (Zotify.CONFIG.get_disc_track_totals() or Zotify.CONFIG.get_download_parent_album()) and albums:
+        if (Zotify.CONFIG.get_disc_track_totals() or Zotify.CONFIG.get_download_parent_album()):
             loader_text = "parent album" if Zotify.CONFIG.get_download_parent_album() else "track/disc total"
-            album_resps = self.fetch_uris_metadata(album_uris.keys(), Album, loader_text=loader_text)
-            for album, album_resp in zip(album_uris.values(), album_resps):
-                album.parse_metadata(None, album_resp)
-                if album._needs_expansion:
-                    album.grab_more_children(hide_loader=True)
-                # Disc/track totals come from the album's track listing. Fetching
-                # every listed track's full metadata is only needed when those
-                # parent-album tracks are also requested for download.
-                if album._needs_recursion and Zotify.CONFIG.get_download_parent_album():
-                    track_uris = [t.uri for t in (album.tracks or [])
-                                  if not t.is_local and t.is_playable is not False]
-                    if track_uris:
-                        track_resps = self.fetch_uris_metadata(track_uris, Track, loader_text=loader_text)
-                        album.parse_uris_metadata(track_resps, Track, loader_text=loader_text)
+            album_fix = {a for a in albums if a.needs_metadata()}
+            if album_fix:
+                self.fetch_map_fix(album_fix, Album, loader_text=loader_text)
+            if Zotify.CONFIG.get_download_parent_album():
+                for album in albums: album.grab_more_children(hide_loader=True)
+                album_fix = {a for a in albums if a.needs_recursion()}
+                album_tracks_fix = {t for a in album_fix for t in a.tracks
+                                    if t and not t.is_local and t.is_playable is not False and t.needs_metadata()}
+                if album_tracks_fix: self.fetch_map_fix(album_tracks_fix, Track, loader_text=loader_text)
         
         if Zotify.CONFIG.get_export_zmd():
             from zotify.metadata import MetadataIO
@@ -1373,7 +1400,7 @@ class Query(Container):
                         filepaths.append(dlc._real_filepaths.get(ps))
                 M3U8(filepaths, cont_type, obj).write(dlcs, filepaths)
     
-    def download(self):
+    def download(self) -> None:
         self._main_items = [c for content_type in self.requested_objs for c in content_type]
         if Zotify.CONFIG.get_optimized_dl():
             def build_parent_stacks(c: DLContent | Container) -> list[ParentStack]:
@@ -1399,14 +1426,15 @@ class Query(Container):
                 # Include the selected destination: another stack may already
                 # have marked this track downloaded from an existing archive.
                 dlc._clone_to.update(nonskipped)
-            
             downloadables = edge_zip(sorted(downloadables, key=lambda c: getattr(c[-1], DURATION_MS, 0)))
             if Zotify.CONFIG.get_download_parent_album():
                 downloadables = sorted(downloadables, key=lambda c: getattr(getattr(c, ALBUM, Album("")), URI))
             self._main_items = downloadables
         
-        if Zotify.CONFIG.test_mode(): # TODO should test mode skip M3U8?
-            Printer.hashtaged(PrintChannel.MANDATORY, 'SKIPPING DOWNLOADS, PER TEST MODE')
+        if Zotify.CONFIG.test_mode():
+            dl_count = set(self.recurse_DLC(include_none=False))
+            Printer.hashtaged(PrintChannel.MANDATORY, f'{len(dl_count)} CONTENTS QUEUED FOR DOWNLOAD\n' + 
+                                                        'SKIPPING DOWNLOADS & M3U8, PER TEST MODE')
             return
         elif Zotify.CONFIG.get_standard_interface():
             Interface.ALL_DLCONTENT = {n for n in self.ALL_NODES if isinstance(n, DLContent)}
@@ -1446,7 +1474,7 @@ class Query(Container):
                 Printer.logger(self.__dict__, PrintChannel.ERROR)
                 raise interrupt.with_traceback(traceback)
     
-    def execute(self):
+    def execute(self) -> None:
         self.handle_zmd_prefetch()
         self.parse_query_metadata(self.fetch_query_metadata())
         self.conditional_metadata()
@@ -1454,7 +1482,7 @@ class Query(Container):
 
 
 class VerifyLibrary(Query):
-    _contains = Track
+    _contains = (Track,)
     name = "Verifiable Tracks"
     
     def fetch_verifiable_metadata(self) -> tuple[set, dict[str, list[PurePath]], list[list[dict]]]:
@@ -1478,9 +1506,9 @@ class VerifyLibrary(Query):
                 if uri not in paths_per_track:                  paths_per_track[uri] = []
                 if filepath not in paths_per_track[uri]:        paths_per_track[uri].append(filepath)
         
-        link_tracks(None, Track._path_root) # global .song_archive
-        for song_ids in Path(Track._path_root).rglob(".song_ids"):
-            if not song_ids.is_file(): continue
+        link_tracks(None, Track._path_root)
+        for song_ids in Path(Track._path_root).rglob(LOCAL_SONG_ARCHIVE):
+            if not file_has_content(song_ids): continue
             dir_path = PurePath(song_ids.parent)
             link_tracks(dir_path, dir_path)
         
@@ -1524,14 +1552,14 @@ class VerifyLibrary(Query):
     def execute(self) -> None:
         # no zmd prefetch, meant to update entries
         all_archives, paths_per_track, track_resps = self.fetch_verifiable_metadata()
-        self.parse_query_metadata(track_resps, [Track])
+        self.parse_query_metadata(track_resps)
         self.conditional_metadata()
         self.verify_metadata(paths_per_track)
         self.update_song_archives(all_archives)
 
 
 class UserItem(Query):
-    _contains = User
+    _contains = (User,) 
     _interactive = True
     _inner_stripper = None
     _outer_stripper = None
@@ -1543,38 +1571,35 @@ class UserItem(Query):
     
     def fetch_user_items(self) -> list[dict]:
         with Loader(f"Fetching {self.name}...", disabled=self._interactive):
-            user_item_resps = Zotify.invoke_url_nextable(f"{self._url}?{MARKET_APPEND}", stripper=self._outer_stripper)
+            url = f"{self._url}{'&' if '?' in self._url else '?'}{MARKET_APPEND}"
+            user_item_resps = Zotify.invoke_url_nextable(url, stripper=self._outer_stripper)
         return user_item_resps
     
     def display_select_user_items(self, user_item_resps: list[dict]) -> list[dict]:
         display_list = [[i+1, str(resp.get(self._inner_stripper, resp)[NAME])] for i, resp in enumerate(user_item_resps)]
         Printer.table(self.uppers, ('ID', 'Name'), [[0, f"ALL {self.uppers}"]] + display_list)
         selected_item_resps: list[None | dict] = select([None] + user_item_resps, first_ID=0)
-        
-        if selected_item_resps[0] == None:
-            # option 0 == get all choices
-            selected_item_resps = user_item_resps[1:]
-        return selected_item_resps
+        return user_item_resps if selected_item_resps[0] is None else selected_item_resps
     
-    def execute(self):
+    def execute(self) -> None:
         user_item_resps = self.fetch_user_items()
         if not user_item_resps: return
         if self._interactive:
             user_item_resps = self.display_select_user_items(user_item_resps)
-        if self._inner_stripper and self._contains in {Track, Album}:
+        if self._inner_stripper and self._contains[0] in {Track, Album}:
             for resp in user_item_resps:
                 resp[self._inner_stripper][ADDED_AT] = resp.get(ADDED_AT)
             user_item_resps = [resp[self._inner_stripper] for resp in user_item_resps]
-        if self._contains is Playlist:
+        if self._contains[0] is Playlist:
             user_item_resps = self.fetch_uris_metadata([resp[URI] for resp in user_item_resps], Playlist)
         # self.handle_zmd_prefetch() # TODO test if this functions as expected
-        self.parse_query_metadata([user_item_resps], [self._contains])
+        self.parse_query_metadata([user_item_resps])
         self.conditional_metadata()
         self.download()
 
 
 class LikedSong(UserItem):
-    _contains = Track
+    _contains = (Track,)
     _interactive = False
     _inner_stripper = TRACK
     _url = USER_SAVED_TRACKS_URL
@@ -1588,7 +1613,7 @@ class LikedSong(UserItem):
                 m3u8_dir = m3u8_dir / part
         return m3u8_dir
     
-    def create_m3u8_playlists(self):
+    def create_m3u8_playlists(self) -> None:
         from zotify.metadata import M3U8
         liked_tracks: list[Track] = self.requested_objs[0]
         filepaths = [t._real_filepaths.get(ParentStack([self, t])) for t in liked_tracks]
@@ -1625,17 +1650,17 @@ class LikedSong(UserItem):
 
 
 class SavedAlbum(UserItem):
-    _contains = Album
+    _contains = (Album,)
     _inner_stripper = ALBUM
     _url = USER_SAVED_ALBUMS_URL
 
 
 class UserPlaylist(UserItem):
-    _contains = Playlist
+    _contains = (Playlist,)
     _url = USER_PLAYLISTS_URL
 
 
 class FollowedArtist(UserItem):
-    _contains = Artist
+    _contains = (Artist,)
     _outer_stripper = ARTISTS
     _url = USER_FOLLOWED_ARTISTS_URL

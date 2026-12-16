@@ -1,22 +1,22 @@
 import re
 from datetime import datetime, timezone
 from fractions import Fraction
-from os.path import commonpath
+from io import BytesIO
+from json import dump, load
+from os.path import commonpath, relpath
 from pathlib import Path, PurePath
-from shutil import move, copyfile, copyfileobj
 
 from zotify.termoutput import *
 
 
 # Path Utils
-def ensure_is_file(path: Path, def_filename: str, touch: bool = True) -> Path:
-    if path.is_file():  pass
-    elif path.is_dir(): path = path / def_filename
-    elif path.suffix:   pass
-    else:               path = path / def_filename
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if touch: path.touch()
-    return path
+def ensure_path_is_file(dir_or_file: PurePath, def_filename: str) -> PurePath:
+    dir_or_file = Path(dir_or_file)
+    if   dir_or_file.is_file(): file = dir_or_file
+    elif dir_or_file.is_dir():  file = dir_or_file / def_filename
+    elif dir_or_file.suffix:    file = dir_or_file
+    else:                       file = dir_or_file / def_filename
+    return PurePath(file)
 
 
 def file_has_content(path: str | PurePath) -> None | bool:
@@ -27,28 +27,32 @@ def file_has_content(path: str | PurePath) -> None | bool:
     else:                           return True
 
 
+def pathlike_open_safe(path: PurePath, mode: str, **kwargs):
+    if not "r" in mode: Path(path.parent).mkdir(parents=True, exist_ok=True)
+    if not "b" in mode: kwargs["encoding"] = kwargs.get("encoding", 'utf-8')
+    return open(path, mode, **kwargs)
 def pathlike_move_safe(src: PurePath | bytes, dst: PurePath, copy: bool = False) -> PurePath:
-    Path(dst.parent).mkdir(parents=True, exist_ok=True)
-    if isinstance(src, bytes):
-        with Path(dst).open("wb") as file:
-                copyfileobj(src, file)
-    elif copy:  copyfile(src, dst)
-    else:       move(src, dst)
-    return dst
+    read = pathlike_open_safe(src, "rb").read if isinstance(src, PurePath) else BytesIO(src).read
+    write = pathlike_open_safe(dst, "wb").write
+    while buffer := read(1024*1024): write(buffer)
+    if not copy: Path(src).unlink(missing_ok=True)
+def safe_json_load(path: PurePath) -> dict: 
+    with pathlike_open_safe(path, 'r') as f: return load(f)
+def safe_json_dump(path: PurePath, data: dict, **kwargs) -> None:
+    with pathlike_open_safe(path, 'w') as f: dump(data, f, indent=4, **kwargs)
 
 
 def try_rel_path(path: PurePath | None, start: PurePath) -> PurePath | None:
     if not path: return None
-    try: return path.relative_to(start)
+    try: return PurePath(relpath(path, start))
     except ValueError: return path
 
 
 def check_path_dupes(path: PurePath) -> PurePath:
-    if not (Path(path).is_file() and Path(path).stat().st_size):
-        return path
-    c = len([file for file in Path(path.parent).iterdir() if file.match(path.stem + "*")])
-    new_path = path.with_stem(f"{path.stem}_{c}") # guaranteed to be unique
-    return new_path
+    if not file_has_content(path): return path
+    index = 1
+    while file_has_content(path.with_stem(f"{path.stem}_{index}")): index += 1
+    return path.with_stem(f"{path.stem}_{index}") # guaranteed to be unique
 
 
 def get_common_dir(allpaths: set[PurePath]) -> PurePath:
@@ -66,8 +70,8 @@ def walk_directory_for_tracks(root_path: PurePath):
 
 
 # Input Processing Utils
-def safe_typecast(d: dict, k: str, to_cast: type, except_channel: PrintChannel = PrintChannel.WARNING):
-    raw_val = d.get(k)
+def safe_typecast(d: dict, k: str, to_cast: type, default = None, except_channel: PrintChannel = PrintChannel.WARNING):
+    raw_val = d.get(k, default)
     if raw_val is None:
         return None
     elif isinstance(raw_val, to_cast):

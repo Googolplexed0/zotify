@@ -29,9 +29,11 @@ def test_default_playlist_is_flat_first_artist_only(track_graph):
 def test_assembled_filename_matches_manager_contract(track_graph, artist, title):
     track, stack = track_graph(artist=artist, title=title)
     # Explicit template isolates rendering from the default-layout change.
-    path = track.fill_output_template(stack, '{playlist}/{artist} - {song_name}')
-    assert path.stem == Content.fix_filename(f'{artist} - {title}')
-    assert path.parent.name == 'Playlist'
+    template_path = Path(track.fill_output_template(stack, '{playlist}/{artist} - {song_name}'))
+    assert template_path.name == Content.fix_filename(f'{artist} - {title}')
+    assert template_path.parent == Path('Playlist')
+    path = track.output_path(stack, '{playlist}/{artist} - {song_name}')
+    assert path == Config.get_root_path() / Path(str(template_path) + '.mp3')
 
 
 @pytest.mark.parametrize('playlist', ['.', '..'])
@@ -80,13 +82,14 @@ def test_episode_dot_directory_falls_back_within_podcast_root(episode_graph, sho
 
 def test_normal_episode_show_layout_still_supported(episode_graph):
     episode, stack = episode_graph('Normal Show')
-    expected = Config.get_root_podcast_path() / 'Normal Show' / f'Normal Show - Episode Title.{episode._ext}'
-    assert episode.fill_output_template(stack) == expected
+    relative_path = Path(episode.fill_output_template(stack))
+    assert relative_path == Path('Normal Show/Normal Show - Episode Title')
+    expected = Config.get_root_podcast_path() / relative_path.with_suffix(f'.{episode._ext}')
     assert episode.output_path(stack) == expected
 
 
 def test_explicit_upstream_template_still_supported(track_graph):
     track, stack = track_graph()
     track.track_number = 3
-    path = track.fill_output_template(stack, 'Custom/{track_number}_{artists}_{song_name}')
-    assert path.stem == '03_Artist, Featured Artist_Title'
+    path = Path(track.fill_output_template(stack, 'Custom/{track_number}_{artists}_{song_name}'))
+    assert path == Path('Custom/03_Artist, Featured Artist_Title')
