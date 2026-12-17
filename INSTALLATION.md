@@ -44,6 +44,28 @@ an older checkout or environment shadowing this install. You do not need to
 activate the venv; for interactive work, use
 `source "$HOME/zotify/.venv/bin/activate"` and `deactivate` when finished.
 
+### Test alongside 0.21.0
+
+Keep the existing checkout, environment and alias. For a separate trial, use the following **instead of** the clone command above. These commands stop if either destination exists. Run them in the same Terminal session:
+
+```zsh
+trial="$HOME/zotify-v0.22.2-test"
+repo="$HOME/zotify-0.22.2"
+mkdir -m 700 "$trial" && \
+  git clone --single-branch --branch compat/macos-ipod-v0.22.2 https://github.com/The-Rinzler/zotify.git "$repo" && \
+  cd "$repo" && \
+  cp -n examples/config.macos-ipod.json "$trial/config.json" && \
+  PYTHON="$(brew --prefix python@3.11)/bin/python3.11" bash scripts/setup_macos.sh --test
+```
+
+If any step fails, stop. Check the sample paths before signing in. Use the trial config on **every** invocation; changing the config directory alone does not redirect credentials or archives. For example, replace `TRACK_ID` with an authorized item:
+
+```zsh
+env -u PYTHONPATH -u PYTHONHOME "$repo/.venv/bin/zotify" --config-location "$trial" 'https://open.spotify.com/track/TRACK_ID'
+```
+
+The sample keeps credentials, `.song_archive`, music and podcasts under the trial directory. Do not commit or share it. Check filenames, tags, artwork and playlist membership in a test library. Do not sync a device if prompted to erase or replace its contents. To stop testing, return to the original executable and config. No archive conversion or library rebuild is required for this trial.
+
 ## 3. Configure first use
 
 The default `config.json` is created on first launch under `~/Library/Application Support/Zotify/`; credentials are saved there after successful authorization. The default destinations are `~/Music/Zotify Music` for music and `~/Music/Zotify Podcasts` for podcasts. Review the paths and output settings in that file before starting a large download. You can also pass `--root-path` and `--root-podcast-path` for a specific invocation.

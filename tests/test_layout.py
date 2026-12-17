@@ -47,6 +47,11 @@ def test_playlist_metadata_cannot_be_a_dot_directory(track_graph, playlist):
     assert path.name == track.id + '.mp3'
 
 
+def test_absolute_template_falls_back_inside_library(track_graph):
+    track, stack = track_graph()
+    assert track.output_path(stack, '/outside/{song_name}') == Config.get_root_path() / (track.id + '.mp3')
+
+
 @pytest.fixture
 def episode_graph(tmp_path, monkeypatch):
     podcast_root = tmp_path / 'podcasts'

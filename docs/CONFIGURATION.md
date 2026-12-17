@@ -11,9 +11,8 @@ not recommended replacements for this fork's flat playlist layout.
 `{playlist}/{artist} - {song_name}`, liked songs `Liked Songs/{artist} - {song_name}`.
 The provided sample config explicitly enables M3U8; the default is still off.
 
-**Known upstream flag issue:** do not use `-e`/`--export-m3u8` from the inherited
-table below: the option is registered as one malformed string. Set
-`"EXPORT_M3U8": true` in JSON instead. The `--test` mode performs live login/API
+For 0.22.2 use `--export-m3u8 true` (or `-e true`) or set
+`"EXPORT_M3U8": true` in JSON. The CLI `--test` mode performs live login/API
 requests and can write configuration/caches, but does not download audio.
 `--verify-library`, `--update-config` and `--update-archive` are writing operations.
 
@@ -158,6 +157,7 @@ Set arguments in the commandline like this: `-ie False` or `--codec mp3`. Wrap c
 | `API_CLIENT_ID`              | `--client-id`                       | Client ID for a Developer App to route metadata API requests through          | `""`                     |
 | `API_CREDENTIALS_LOCATION`   | `--api-creds`, `--api-credentials-location` | Directory/Filepath to store/load a Zotify `api_credentials.json` file | See [Path Option Parser](#path-option-parser) |
 | `API_CLIENT_LEGACY`          | `--client-legacy`                   | Whether the Developer App can access legacy endpoints\*\*                     | True                     |
+| `FETCH_TIMEOUT` | `--fetch-timeout` | HTTP request timeout in seconds; zero disables it. | 30.0 |
 | `FETCH_DELAY`                | `--fetch-delay`                     | Wait time between all API requests, in seconds                                | 0.0                      |
 | `RETRY_ATTEMPTS`             | `--retry-attempts`                  | Number of times to retry failed API requests                                  | 1                        |
 | `RETRY_DELAY`                | `--retry-delay`                     | Wait time between API retry attempts, in seconds                              | 5.0                      |
@@ -197,12 +197,16 @@ credential/archive directory is `~/Library/Application Support/Zotify/`.
 Alternate `--config-location` values must be specified every invocation. CLI
 settings override JSON settings. Existing JSON values override fork defaults.
 
-Path options accept absolute paths and expand `~`; a leading `.` is relative to
-`ROOT_PATH`. Keep test config, both credential identities, music, podcasts and
-archives isolated as shown in the [README](../README.md). See
+Use absolute paths or `~/...` for predictable destinations. For options such as
+`SONG_ARCHIVE_LOCATION`, `./...` is relative to `ROOT_PATH`; `ROOT_PATH` itself
+is not. To create a new `.song_archive`, specify its **parent directory**.
+An existing file is used directly, but a nonexistent path ending in `.song_archive`
+is interpreted as a directory. See [the isolated trial](../INSTALLATION.md#test-alongside-0210). See
 [Authentication](AUTHENTICATION.md) before touching any login caches.
 
 ## Output Formatting
+
+Use relative templates such as `{playlist}/{artist} - {song_name}`. Choose the library location with `ROOT_PATH` or `ROOT_PODCAST_PATH`, not a leading `/` in a template. Absolute templates fall back to an ID-based filename under the configured root.
 
 With the option `OUTPUT` (or the commandline parameter `--output`) you can specify the pattern for the file structure of downloaded tracks (not podcasts).
 The value is relative to the `ROOT_PATH` directory and may contain the following placeholders (`ITEMTYPE` may be `track`, `album`, `artist`, or `playlist`):

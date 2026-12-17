@@ -321,7 +321,10 @@ class DLContent(Content):
         pass
     
     def output_path(self, parent_stack: ParentStack, output_template: str = "") -> PurePath:
-        try: template = self.fill_output_template(parent_stack, output_template)
+        try:
+            template = self.fill_output_template(parent_stack, output_template)
+            if PurePath(template).is_absolute():
+                raise ValueError('Output templates must be relative to the configured root')
         except Exception as e:
             Printer.hashtaged(PrintChannel.WARNING, f'FAILED TO FILL {self.clsn} OUTPUT TEMPLATE\n' +
                                                     f'ERROR: {str(e)}\n' +

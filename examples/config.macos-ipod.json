@@ -3,7 +3,7 @@
     "ROOT_PODCAST_PATH": "~/zotify-v0.22.2-test/podcasts",
     "CREDENTIALS_LOCATION": "~/zotify-v0.22.2-test/login5.json",
     "API_CREDENTIALS_LOCATION": "~/zotify-v0.22.2-test/devapi.json",
-    "SONG_ARCHIVE_LOCATION": "~/zotify-v0.22.2-test/.song_archive",
+    "SONG_ARCHIVE_LOCATION": "~/zotify-v0.22.2-test",
     "OUTPUT": "",
     "OUTPUT_SINGLE": "{artist} - {song_name}",
     "OUTPUT_ALBUM": "{album}/{artist} - {song_name}",

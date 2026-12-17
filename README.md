@@ -1,6 +1,8 @@
 # Zotify — macOS / Music.app / iPod edition
 
-Personal macOS fork: [The-Rinzler/zotify](https://github.com/The-Rinzler/zotify), based on **Googolplexed0 Zotify v0.22.2** with a compatibility overlay for the [Zotify-MacOS-Music-Manager](https://github.com/The-Rinzler/Zotify-MacOS-Music-Manager). The Python package version follows upstream; use the Git commit to identify this fork.
+This personal branch exists only to preserve **macOS, Music.app, iTunes and iPod compatibility** with [Zotify-MacOS-Music-Manager](https://github.com/The-Rinzler/Zotify-MacOS-Music-Manager). It integrates [Googolplexed0 Zotify at `2689cf7`](https://github.com/Googolplexed0/zotify/commit/2689cf7bb85f42162b5f66c039a9c4a821232622). `0.22.2` is the package version, not an upstream release tag.
+
+**Testing branch:** `compat/macos-ipod-v0.22.2`. Offline tests cover MP3 encoding, tags, playlist copies, archives and manager integration. Live authentication, Music/iTunes import and physical iPod sync still need verification. If you use the 0.21.0 branch, [test side by side](INSTALLATION.md#test-alongside-0210) before changing your normal command or library.
 
 **macOS is the target.** This is not an Apple or Spotify product. Use it only for content you are authorized to access and download. Account access, API availability, and service terms can change; uninterrupted service is not guaranteed.
 
@@ -11,7 +13,7 @@ Personal macOS fork: [The-Rinzler/zotify](https://github.com/The-Rinzler/zotify)
 - The existing macOS filename substitutions and five-column directory `.song_ids`. The global `.song_archive` can contain the upstream sixth ISRC field.
 - Upstream metadata, M3U8 playlists, lyrics, search, albums, artists, liked songs, and podcasts. The manager builds the Consolidated Library separately; it does not require Zotify to move or delete playlist originals.
 
-Start here: [macOS installation](INSTALLATION.md) · [Authentication and keys](docs/AUTHENTICATION.md) · [Configuration reference](docs/CONFIGURATION.md) · [Deployment and compatibility](MIGRATION-v0.21.0.md) · [Changelog](CHANGELOG.md)
+Start here: [macOS installation](INSTALLATION.md) · [Authentication and keys](docs/AUTHENTICATION.md) · [Configuration reference](docs/CONFIGURATION.md) · [Historical 0.21.0 compatibility contract](MIGRATION-v0.21.0.md) · [Changelog](CHANGELOG.md)
 
 ## Install on macOS
 
@@ -32,7 +34,7 @@ an MP3 encoder such as `libmp3lame`.
 
 The script creates a project-local `.venv`, installs this checkout (not a similarly named PyPI package), checks dependencies and CLI startup, and does not install Homebrew, sign in to Spotify, edit `.zshrc`, or overwrite another environment/configuration/library. It clears inherited `PYTHONPATH` and `PYTHONHOME` during setup. `--update` is only for a venv created by this script in this exact checkout; it reinstalls the checked-out source and dependencies but does not pull Git changes or migrate credentials.
 
-## Update an existing checkout
+## Update an existing 0.22.2 checkout
 
 First confirm this is the Zotify checkout, that `origin` is the expected fork,
 and that the working tree has no uncommitted changes. If it is dirty, stop and
@@ -93,7 +95,7 @@ zotify_mac --liked
 zotify_mac --help
 ```
 
-Pass `--root-path` or `--root-podcast-path` if you need to select a destination for a command. On macOS, omitting `--config-location` uses `~/Library/Application Support/Zotify/config.json`; alternate config locations are not sticky, so specify them on every invocation. Existing config settings take precedence over fork defaults unless overridden on the CLI. Replace deprecated `OUTPUT_PLAYLIST` with `OUTPUT_PLAYLIST_EXT`. Enable M3U8 export in JSON with `"EXPORT_M3U8": true`; the inherited upstream export CLI flag is malformed. Avoid `--verify-library` unless you intend to update audio metadata.
+Pass `--root-path` or `--root-podcast-path` if you need to select a destination for a command. On macOS, omitting `--config-location` uses `~/Library/Application Support/Zotify/config.json`; alternate config locations are not sticky, so specify them on every invocation. Existing config settings take precedence over fork defaults unless overridden on the CLI. Replace deprecated `OUTPUT_PLAYLIST` with `OUTPUT_PLAYLIST_EXT`. Enable M3U8 export in JSON with `"EXPORT_M3U8": true`; alternatively, pass `--export-m3u8 true` on the command line. Avoid `--verify-library` unless you intend to update audio metadata.
 
 ## License and credits
 

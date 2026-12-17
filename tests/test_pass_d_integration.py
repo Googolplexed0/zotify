@@ -408,8 +408,13 @@ def synthetic_audio(tmp_path):
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
         pytest.fail('FFmpeg and FFprobe are required for Pass D integration (no skips)')
     source = tmp_path / 'synthetic-tone.ogg'
+    encoders = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'],
+                              check=True, capture_output=True, text=True).stdout
+    # Some macOS builds ship only FFmpeg's native stereo Vorbis encoder.
+    codec = (['-c:a', 'libvorbis'] if 'libvorbis' in encoders else
+             ['-ac', '2', '-c:a', 'vorbis', '-strict', '-2'])
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-                    '-i', 'sine=frequency=440:duration=0.15', '-c:a', 'libvorbis', str(source)],
+                    '-i', 'sine=frequency=440:duration=0.15', *codec, str(source)],
                    check=True, capture_output=True)
     return source.read_bytes()
 

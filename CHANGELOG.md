@@ -12,7 +12,7 @@ Changes listed here describe the personal macOS compatibility fork, not an indep
 
 ### Changed
 - Updated README and macOS deployment/authentication/migration guides for direct installation, first-run sign-in, production paths, updates, and rollback.
-- Updated deployment instructions to use the personal fork's current `compat/macos-ipod` branch and a distinct `.zshrc` alias.
+- Updated deployment instructions to use the personal fork's `compat/macos-ipod-v0.22.2` branch and a distinct `.zshrc` alias.
 - Streaming dependency pin follows the v0.22.2 merge: `librespot-python` is now pinned to `55ffd1dd02781a434a6cafef1a85e3f87efa80fc` (see `pyproject.toml`); the earlier `01abfc8` pin is kept in the v0.21.0 baseline section below for history.
 - Disabled the inherited mirror-push workflow so personal changes cannot be pushed to the upstream project.
 - Expanded ignore rules for credential caches, private environment files, archives, and generated audio/playlist files.
