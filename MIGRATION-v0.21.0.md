@@ -1,5 +1,7 @@
 # Deployment and compatibility notes — Zotify v0.21.0
 
+> **Historical document.** This file records the original v0.21.0 deployment and is kept unmodified for migration history. Active deployment guidance lives in [README.md](README.md), [INSTALLATION.md](INSTALLATION.md), and [CHANGELOG.md](CHANGELOG.md) on branch `compat/macos-ipod-v0.22.2`; do not follow the v0.21.0 clone/branch commands below for new installs.
+
 This is the macOS compatibility fork based on the full **Googolplexed0/zotify v0.21.0** codebase, not the earlier 0.15.3 source with a changed version string. The personal repository is [The-Rinzler/zotify](https://github.com/The-Rinzler/zotify), and its deployment branch is `compat/macos-ipod-v0.21.0`. Package metadata remains `0.21.0`; use the Git commit to distinguish fork revisions.
 
 | Component | Source |

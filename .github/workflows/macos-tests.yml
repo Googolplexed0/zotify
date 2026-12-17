@@ -3,7 +3,7 @@ name: macOS offline tests
 on:
   pull_request:
   push:
-    branches: [compat/macos-ipod-v0.21.0]
+    branches: [compat/macos-ipod-v0.22.2]
   workflow_dispatch:
 permissions:
   contents: read
