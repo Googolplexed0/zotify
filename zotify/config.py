@@ -744,7 +744,7 @@ class LoginHandler:
             except Exception as e:
                 Printer.hashtaged(PrintChannel.MANDATORY, f'Login5 via saved credentials failed! {e.args[0]}. Falling back to interactive login')
         if not cls.SESSION:
-            try: cls.login5_cred_login(cls.get_login5_from_args(args))
+            try: cls.login5_cred_login(cls.login5_from_args(args))
             except Exception as e:
                 Printer.hashtaged(PrintChannel.MANDATORY, f'Login5 via commandline args failed! {e.args[0]}. Falling back to interactive login')
         if not cls.SESSION:
