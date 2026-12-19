@@ -672,12 +672,12 @@ class LoginHandler:
         if not Zotify.CONFIG.get_save_credentials() or not cred_path:
             return
         elif not file_has_content(cred_path):
-            raise RuntimeError("Credentials file missing or empty")
+            raise RuntimeError(f"Credentials file missing or empty (@ {cred_path})")
         creds = safe_json_load(cred_path)
         if not creds or not isinstance(creds, dict) or not creds.get("type"):
-            raise RuntimeError("Invalid credentials file")
+            raise RuntimeError(f"Incomplete credentials file (@ {cred_path})")
         elif creds["type"] not in cls.CRED_TYPES:
-            raise RuntimeError(f"Invalid credentials file type: {creds['type']}")
+            raise RuntimeError(f"Invalid credentials type: {creds['type']} (@ {cred_path})")
         return creds
     
     @staticmethod
